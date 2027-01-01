@@ -1,0 +1,1 @@
+ALTER TABLE projects ADD COLUMN index_revision TEXT NOT NULL DEFAULT '';

@@ -2,7 +2,6 @@ package parsers
 
 import (
 	"fmt"
-	"log"
 	"strings"
 	"unsafe"
 
@@ -38,16 +37,17 @@ func (p *JSParser) Parse(source []byte, filepath string) ParseResult {
 	parser := sitter.NewParser()
 	defer parser.Close()
 	if err := parser.SetLanguage(p.lang); err != nil {
-		log.Printf("js_parser: set language for %s: %v", filepath, err)
-		return ParseResult{}
+		return ParseResult{Error: fmt.Sprintf("set language for %s: %v", filepath, err)}
 	}
 
 	tree := parser.Parse(source, nil)
 	if tree == nil {
-		log.Printf("js_parser: failed to parse %s", filepath)
-		return ParseResult{}
+		return ParseResult{Error: fmt.Sprintf("failed to parse %s", filepath)}
 	}
 	defer tree.Close()
+	if tree.RootNode().HasError() {
+		return ParseResult{Error: fmt.Sprintf("syntax errors in %s", filepath)}
+	}
 
 	var out ParseResult
 	p.visit(tree.RootNode(), source, &out, "", "")

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/hc/internal/migrate"
+	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
 func TestRestoreBackupRoundTrip(t *testing.T) {
@@ -15,7 +16,7 @@ func TestRestoreBackupRoundTrip(t *testing.T) {
 	if _, err := migrate.ApplyPending(db); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO projects (id, root, enrolled_at) VALUES ('p1', '/tmp/p1', 1)`); err != nil {
+	if _, err := db.Exec(testsql.EnrollProject, "p1", "/tmp/p1", 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -28,7 +29,7 @@ func TestRestoreBackupRoundTrip(t *testing.T) {
 	}
 
 	db2 := openRaw(t, path)
-	if _, err := db2.Exec(`INSERT INTO projects (id, root, enrolled_at) VALUES ('p2', '/tmp/p2', 2)`); err != nil {
+	if _, err := db2.Exec(testsql.EnrollProject, "p2", "/tmp/p2", 2); err != nil {
 		t.Fatal(err)
 	}
 	if err := db2.Close(); err != nil {
@@ -45,14 +46,14 @@ func TestRestoreBackupRoundTrip(t *testing.T) {
 
 	db3 := openRaw(t, path)
 	var n int
-	if err := db3.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&n); err != nil {
+	if err := db3.QueryRow(testsql.CountProjects).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {
 		t.Fatalf("projects=%d want 1 after restore", n)
 	}
 	var id string
-	if err := db3.QueryRow(`SELECT id FROM projects`).Scan(&id); err != nil {
+	if err := db3.QueryRow(testsql.ProjectIDs).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	if id != "p1" {

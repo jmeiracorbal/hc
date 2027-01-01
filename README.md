@@ -108,6 +108,7 @@ Registers the MCP server and hooks automatically. Requires `hc` in PATH; install
 ```bash
 git clone https://github.com/jmeiracorbal/hc
 cd hc
+go generate .
 CGO_ENABLED=1 go build -o ~/.local/bin/hc ./cmd/hc/
 hc setup
 ```
@@ -262,13 +263,14 @@ Flavors (e.g. `java` vs `java-springboot`) are separate coco ids with different 
 
 **Incremental by default**: `hc update` re-indexes only files whose SHA-256 has changed and prunes deleted files. Full re-index with `hc index --force`.
 
-**Forward-only schema**: migrations apply forward; backups are automatic; restore via `--restore-backup`.
+**Forward-only schema**: migrations apply forward; backups are automatic; restore via `--restore-backup`. The atomic-index schema migration invalidates the previously derived index while preserving enrolled projects and installed cocos. The next `hc update` rebuilds the project index.
 
 ## Development
 
 ```bash
 git clone https://github.com/jmeiracorbal/hc
 cd hc
+go generate .
 CGO_ENABLED=1 go build -o hc ./cmd/hc/
 ./hc --version
 ```

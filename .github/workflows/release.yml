@@ -36,6 +36,9 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Generate persistence queries
+        run: go generate .
+
       - name: Build
         env:
           GOOS: ${{ matrix.goos }}

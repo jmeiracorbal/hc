@@ -1,8 +1,12 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+
+	"github.com/jmeiracorbal/hc/internal/persistence/dbgen"
 )
 
 const maxGraphList = 20
@@ -151,132 +155,54 @@ func (s *Store) uniqueCallTargetID(name string) (int64, bool, error) {
 	if name == "" {
 		return 0, false, nil
 	}
-	var n int
-	var sid sql.NullInt64
-	err := s.db.QueryRow(
-		`SELECT COUNT(*), MIN(s.id) FROM symbols s
-		 JOIN files f ON f.id = s.file_id
-		 WHERE f.project_id = ? AND s.name = ? AND s.kind IN ('function','method','class')`,
-		s.projectID, name,
-	).Scan(&n, &sid)
-	if err != nil {
-		return 0, false, err
-	}
-	if n != 1 || !sid.Valid {
-		return 0, false, nil
-	}
-	return sid.Int64, true, nil
+	ids, err := s.queries().TargetsInProject(context.Background(), dbgen.TargetsInProjectParams{ProjectID: s.projectID, Name: name})
+	return uniqueID(ids, err)
 }
 
 func (s *Store) symbolByID(id int64) (*SymbolRow, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
-	rows, err := s.querySymbols(
-		`SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end,
-		        COALESCE(s.signature,''), COALESCE(s.docstring,''), COALESCE(s.parent_name,''),
-		        f.path, COALESCE(f.language,'')
-		 FROM symbols s JOIN files f ON f.id = s.file_id
-		 WHERE f.project_id = ? AND s.id = ?`,
-		s.projectID, id,
-	)
+	r, err := s.queries().SymbolByID(context.Background(), dbgen.SymbolByIDParams{ProjectID: s.projectID, ID: id})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
-		return nil, nil
-	}
-	return &rows[0], nil
+	row := symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language)
+	return &row, nil
 }
 
 func (s *Store) callersOf(sym SymbolRow) ([]EdgeLocus, error) {
-	if err := s.requireProject(); err != nil {
-		return nil, err
-	}
-	rows, err := s.db.Query(`
-		SELECT COALESCE(fs.id, 0), COALESCE(fs.name, ''), f.path, e.line, COALESCE(fs.kind, '')
-		FROM edges e
-		JOIN files f ON f.id = e.from_file_id
-		LEFT JOIN symbols fs ON fs.id = e.from_symbol_id
-		WHERE e.kind = ?
-		  AND f.project_id = ?
-		  AND (e.to_symbol_id = ? OR (e.to_symbol_id IS NULL AND e.to_name = ?))
-		ORDER BY f.path, e.line
-		LIMIT ?`,
-		EdgeCalls, s.projectID, sym.ID, sym.Name, maxGraphList,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanLoci(rows)
+	return s.TopCallers(sym, maxGraphList)
 }
 
 func (s *Store) calleesOf(fromSymbolID int64) ([]EdgeLocus, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`
-		SELECT COALESCE(ts.id, 0), e.to_name, f.path, e.line, COALESCE(ts.kind, '')
-		FROM edges e
-		JOIN files f ON f.id = e.from_file_id
-		LEFT JOIN symbols ts ON ts.id = e.to_symbol_id
-		WHERE e.kind = ? AND e.from_symbol_id = ? AND f.project_id = ?
-		ORDER BY e.line
-		LIMIT ?`,
-		EdgeCalls, fromSymbolID, s.projectID, maxGraphList,
-	)
+	rows, err := s.queries().Callees(context.Background(), dbgen.CalleesParams{
+		Kind: EdgeCalls, SymbolID: sql.NullInt64{Int64: fromSymbolID, Valid: true}, ProjectID: s.projectID, MaxRows: maxGraphList,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanLoci(rows)
+	var out []EdgeLocus
+	for _, r := range rows {
+		out = append(out, EdgeLocus{SymbolID: r.SymbolID.Int64, SymbolName: r.SymbolName, Path: r.Path, Line: int(r.Line), Kind: r.Kind.String})
+	}
+	return out, nil
 }
 
 func (s *Store) containsOf(symbolID int64) ([]string, error) {
-	rows, err := s.db.Query(`
-		SELECT DISTINCT e.to_name
-		FROM edges e
-		WHERE e.kind = ? AND e.from_symbol_id = ?
-		ORDER BY e.to_name
-		LIMIT ?`,
-		EdgeContains, symbolID, maxGraphList,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
+	return s.queries().EdgeNamesBySymbol(context.Background(), dbgen.EdgeNamesBySymbolParams{
+		Kind: EdgeContains, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: symbolID, Valid: true}, MaxRows: maxGraphList,
+	})
 }
 
 func (s *Store) importsOfFile(fileID int64) ([]string, error) {
-	rows, err := s.db.Query(`
-		SELECT to_name FROM edges
-		WHERE kind = ? AND from_file_id = ?
-		ORDER BY line LIMIT ?`,
-		EdgeImports, fileID, maxGraphList,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
+	return s.queries().ImportsByFile(context.Background(), dbgen.ImportsByFileParams{Kind: EdgeImports, ProjectID: s.projectID, FileID: fileID, MaxRows: maxGraphList})
 }
 
 func (s *Store) importersOfFile(path string) ([]EdgeLocus, error) {
@@ -287,22 +213,18 @@ func (s *Store) importersOfFile(path string) ([]EdgeLocus, error) {
 	if i := lastSlash(path); i >= 0 {
 		base = path[i+1:]
 	}
-	rows, err := s.db.Query(`
-		SELECT 0, e.to_name, f.path, e.line, 'import'
-		FROM edges e
-		JOIN files f ON f.id = e.from_file_id
-		WHERE e.kind = ?
-		  AND f.project_id = ?
-		  AND (e.to_name LIKE '%' || ? || '%' OR e.to_name LIKE '%' || ? || '%')
-		ORDER BY f.path, e.line
-		LIMIT ?`,
-		EdgeImports, s.projectID, path, base, maxGraphList,
-	)
+	rows, err := s.queries().Importers(context.Background(), dbgen.ImportersParams{
+		Kind: EdgeImports, ProjectID: s.projectID, FilePath: sql.NullString{String: path, Valid: true},
+		BaseName: sql.NullString{String: base, Valid: true}, MaxRows: maxGraphList,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanLoci(rows)
+	var out []EdgeLocus
+	for _, r := range rows {
+		out = append(out, EdgeLocus{SymbolName: r.ToName, Path: r.Path, Line: int(r.Line), Kind: "import"})
+	}
+	return out, nil
 }
 
 func lastSlash(p string) int {
@@ -314,33 +236,15 @@ func lastSlash(p string) int {
 	return -1
 }
 
-func scanLoci(rows *sql.Rows) ([]EdgeLocus, error) {
-	var out []EdgeLocus
-	for rows.Next() {
-		var e EdgeLocus
-		if err := rows.Scan(&e.SymbolID, &e.SymbolName, &e.Path, &e.Line, &e.Kind); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
 // FanInCount returns how many call sites target this symbol (uncapped).
 func (s *Store) FanInCount(sym SymbolRow) (int, error) {
 	if err := s.requireProject(); err != nil {
 		return 0, err
 	}
-	var n int
-	err := s.db.QueryRow(`
-		SELECT COUNT(*) FROM edges e
-		JOIN files f ON f.id = e.from_file_id
-		WHERE e.kind = ?
-		  AND f.project_id = ?
-		  AND (e.to_symbol_id = ? OR (e.to_symbol_id IS NULL AND e.to_name = ?))`,
-		EdgeCalls, s.projectID, sym.ID, sym.Name,
-	).Scan(&n)
-	return n, err
+	n, err := s.queries().FanIn(context.Background(), dbgen.FanInParams{
+		Kind: EdgeCalls, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: sym.ID, Valid: true}, SymbolName: sym.Name,
+	})
+	return int(n), err
 }
 
 // CalleeNames returns distinct callee names for a symbol (for hc_symbol enrichment).
@@ -348,25 +252,9 @@ func (s *Store) CalleeNames(symbolID int64, limit int) ([]string, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("limit must be > 0")
 	}
-	rows, err := s.db.Query(`
-		SELECT DISTINCT to_name FROM edges
-		WHERE kind = ? AND from_symbol_id = ?
-		ORDER BY to_name LIMIT ?`,
-		EdgeCalls, symbolID, limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
+	return s.queries().EdgeNamesBySymbol(context.Background(), dbgen.EdgeNamesBySymbolParams{
+		Kind: EdgeCalls, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: symbolID, Valid: true}, MaxRows: int64(limit),
+	})
 }
 
 // TopCallers returns up to limit caller loci for symbol enrichment.
@@ -377,21 +265,16 @@ func (s *Store) TopCallers(sym SymbolRow, limit int) ([]EdgeLocus, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("limit must be > 0")
 	}
-	rows, err := s.db.Query(`
-		SELECT COALESCE(fs.id, 0), COALESCE(fs.name, ''), f.path, e.line, COALESCE(fs.kind, '')
-		FROM edges e
-		JOIN files f ON f.id = e.from_file_id
-		LEFT JOIN symbols fs ON fs.id = e.from_symbol_id
-		WHERE e.kind = ?
-		  AND f.project_id = ?
-		  AND (e.to_symbol_id = ? OR (e.to_symbol_id IS NULL AND e.to_name = ?))
-		ORDER BY f.path, e.line
-		LIMIT ?`,
-		EdgeCalls, s.projectID, sym.ID, sym.Name, limit,
-	)
+	rows, err := s.queries().Callers(context.Background(), dbgen.CallersParams{
+		Kind: EdgeCalls, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: sym.ID, Valid: true},
+		SymbolName: sym.Name, MaxRows: int64(limit),
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanLoci(rows)
+	var out []EdgeLocus
+	for _, r := range rows {
+		out = append(out, EdgeLocus{SymbolID: r.SymbolID.Int64, SymbolName: r.SymbolName.String, Path: r.Path, Line: int(r.Line), Kind: r.Kind.String})
+	}
+	return out, nil
 }

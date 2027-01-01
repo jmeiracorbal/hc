@@ -5,26 +5,27 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
 func TestResolveAllEdges_SameFilePreference(t *testing.T) {
-	st := openTestStore(t)
+	st := openTestWriter(t)
 
-	fileA, err := st.UpsertFile("a.py", "sha-a", "python")
+	fileA, err := st.upsertFile("a.py", "sha-a", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileB, err := st.UpsertFile("b.py", "sha-b", "python")
+	fileB, err := st.upsertFile("b.py", "sha-b", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileA, []parsers.Symbol{
+	if err := st.insertSymbols(fileA, []parsers.Symbol{
 		{Name: "caller", Kind: "function", LineStart: 1, LineEnd: 3},
 		{Name: "normalize", Kind: "function", LineStart: 5, LineEnd: 6},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileB, []parsers.Symbol{
+	if err := st.insertSymbols(fileB, []parsers.Symbol{
 		{Name: "normalize", Kind: "function", LineStart: 1, LineEnd: 2},
 	}); err != nil {
 		t.Fatal(err)
@@ -47,7 +48,7 @@ func TestResolveAllEdges_SameFilePreference(t *testing.T) {
 		t.Fatalf("missing symbols in A: %+v", symsA)
 	}
 
-	if err := st.InsertEdges([]EdgeInput{{
+	if err := st.insertEdges([]EdgeInput{{
 		Kind:         EdgeCalls,
 		FromSymbolID: sql.NullInt64{Int64: callerID, Valid: true},
 		ToName:       "normalize",
@@ -57,13 +58,13 @@ func TestResolveAllEdges_SameFilePreference(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.ResolveAllEdges(); err != nil {
+	if err := st.resolveAllEdges(); err != nil {
 		t.Fatal(err)
 	}
 
 	var toID sql.NullInt64
 	err = st.db.QueryRow(
-		`SELECT to_symbol_id FROM edges WHERE kind = ? AND from_file_id = ? AND to_name = ?`,
+		testsql.EdgeTarget,
 		EdgeCalls, fileA, "normalize",
 	).Scan(&toID)
 	if err != nil {
@@ -78,31 +79,31 @@ func TestResolveAllEdges_SameFilePreference(t *testing.T) {
 }
 
 func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
-	st := openTestStore(t)
+	st := openTestWriter(t)
 
-	fileA, err := st.UpsertFile("a.py", "sha-a", "python")
+	fileA, err := st.upsertFile("a.py", "sha-a", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileB, err := st.UpsertFile("b.py", "sha-b", "python")
+	fileB, err := st.upsertFile("b.py", "sha-b", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileC, err := st.UpsertFile("c.py", "sha-c", "python")
+	fileC, err := st.upsertFile("c.py", "sha-c", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileA, []parsers.Symbol{
+	if err := st.insertSymbols(fileA, []parsers.Symbol{
 		{Name: "foo", Kind: "function", LineStart: 1, LineEnd: 2},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileB, []parsers.Symbol{
+	if err := st.insertSymbols(fileB, []parsers.Symbol{
 		{Name: "foo", Kind: "function", LineStart: 1, LineEnd: 2},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileC, []parsers.Symbol{
+	if err := st.insertSymbols(fileC, []parsers.Symbol{
 		{Name: "caller", Kind: "function", LineStart: 1, LineEnd: 3},
 	}); err != nil {
 		t.Fatal(err)
@@ -113,7 +114,7 @@ func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
 		t.Fatalf("symsC=%v err=%v", symsC, err)
 	}
 
-	if err := st.InsertEdges([]EdgeInput{{
+	if err := st.insertEdges([]EdgeInput{{
 		Kind:         EdgeCalls,
 		FromSymbolID: sql.NullInt64{Int64: symsC[0].ID, Valid: true},
 		ToName:       "foo",
@@ -123,13 +124,13 @@ func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.ResolveAllEdges(); err != nil {
+	if err := st.resolveAllEdges(); err != nil {
 		t.Fatal(err)
 	}
 
 	var toID sql.NullInt64
 	err = st.db.QueryRow(
-		`SELECT to_symbol_id FROM edges WHERE kind = ? AND from_file_id = ? AND to_name = ?`,
+		testsql.EdgeTarget,
 		EdgeCalls, fileC, "foo",
 	).Scan(&toID)
 	if err != nil {
@@ -141,13 +142,13 @@ func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
 }
 
 func TestResolveAllEdges_QualifierDisambiguates(t *testing.T) {
-	st := openTestStore(t)
+	st := openTestWriter(t)
 
-	fileID, err := st.UpsertFile("ab.py", "sha-ab", "python")
+	fileID, err := st.upsertFile("ab.py", "sha-ab", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileID, []parsers.Symbol{
+	if err := st.insertSymbols(fileID, []parsers.Symbol{
 		{Name: "A", Kind: "class", LineStart: 1, LineEnd: 8},
 		{Name: "run", Kind: "method", LineStart: 2, LineEnd: 3, ParentName: "A"},
 		{Name: "m", Kind: "method", LineStart: 4, LineEnd: 6, ParentName: "A"},
@@ -176,7 +177,7 @@ func TestResolveAllEdges_QualifierDisambiguates(t *testing.T) {
 		t.Fatalf("missing symbols: %+v", syms)
 	}
 
-	if err := st.InsertEdges([]EdgeInput{{
+	if err := st.insertEdges([]EdgeInput{{
 		Kind:         EdgeCalls,
 		FromSymbolID: sql.NullInt64{Int64: mID, Valid: true},
 		ToName:       "run",
@@ -187,13 +188,13 @@ func TestResolveAllEdges_QualifierDisambiguates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.ResolveAllEdges(); err != nil {
+	if err := st.resolveAllEdges(); err != nil {
 		t.Fatal(err)
 	}
 
 	var toID sql.NullInt64
 	err = st.db.QueryRow(
-		`SELECT to_symbol_id FROM edges WHERE kind = ? AND from_file_id = ? AND to_name = ?`,
+		testsql.EdgeTarget,
 		EdgeCalls, fileID, "run",
 	).Scan(&toID)
 	if err != nil {
@@ -208,13 +209,13 @@ func TestResolveAllEdges_QualifierDisambiguates(t *testing.T) {
 }
 
 func TestResolveAllEdges_AmbiguousBareNameNULL(t *testing.T) {
-	st := openTestStore(t)
+	st := openTestWriter(t)
 
-	fileID, err := st.UpsertFile("ab.py", "sha-ab", "python")
+	fileID, err := st.upsertFile("ab.py", "sha-ab", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileID, []parsers.Symbol{
+	if err := st.insertSymbols(fileID, []parsers.Symbol{
 		{Name: "A", Kind: "class", LineStart: 1, LineEnd: 4},
 		{Name: "run", Kind: "method", LineStart: 2, LineEnd: 3, ParentName: "A"},
 		{Name: "B", Kind: "class", LineStart: 5, LineEnd: 8},
@@ -238,7 +239,7 @@ func TestResolveAllEdges_AmbiguousBareNameNULL(t *testing.T) {
 		t.Fatalf("missing caller: %+v", syms)
 	}
 
-	if err := st.InsertEdges([]EdgeInput{{
+	if err := st.insertEdges([]EdgeInput{{
 		Kind:         EdgeCalls,
 		FromSymbolID: sql.NullInt64{Int64: callerID, Valid: true},
 		ToName:       "run",
@@ -248,13 +249,13 @@ func TestResolveAllEdges_AmbiguousBareNameNULL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.ResolveAllEdges(); err != nil {
+	if err := st.resolveAllEdges(); err != nil {
 		t.Fatal(err)
 	}
 
 	var toID sql.NullInt64
 	err = st.db.QueryRow(
-		`SELECT to_symbol_id FROM edges WHERE kind = ? AND from_file_id = ? AND to_name = ?`,
+		testsql.EdgeTarget,
 		EdgeCalls, fileID, "run",
 	).Scan(&toID)
 	if err != nil {
@@ -266,23 +267,23 @@ func TestResolveAllEdges_AmbiguousBareNameNULL(t *testing.T) {
 }
 
 func TestStats_CallsByLanguage(t *testing.T) {
-	st := openTestStore(t)
+	st := openTestWriter(t)
 
-	pyFile, err := st.UpsertFile("a.py", "sha-py", "python")
+	pyFile, err := st.upsertFile("a.py", "sha-py", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	goFile, err := st.UpsertFile("a.go", "sha-go", "go")
+	goFile, err := st.upsertFile("a.go", "sha-go", "go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(pyFile, []parsers.Symbol{
+	if err := st.insertSymbols(pyFile, []parsers.Symbol{
 		{Name: "py_fn", Kind: "function", LineStart: 1, LineEnd: 2},
 		{Name: "target", Kind: "function", LineStart: 3, LineEnd: 4},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(goFile, []parsers.Symbol{
+	if err := st.insertSymbols(goFile, []parsers.Symbol{
 		{Name: "GoFn", Kind: "function", LineStart: 1, LineEnd: 2},
 	}); err != nil {
 		t.Fatal(err)
@@ -305,7 +306,7 @@ func TestStats_CallsByLanguage(t *testing.T) {
 		t.Fatalf("go syms=%v err=%v", symsGo, err)
 	}
 
-	if err := st.InsertEdges([]EdgeInput{
+	if err := st.insertEdges([]EdgeInput{
 		{
 			Kind: EdgeCalls, FromSymbolID: sql.NullInt64{Int64: pyCaller, Valid: true},
 			ToName: "target", FromFileID: pyFile, Line: 1,
@@ -321,7 +322,7 @@ func TestStats_CallsByLanguage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ResolveAllEdges(); err != nil {
+	if err := st.resolveAllEdges(); err != nil {
 		t.Fatal(err)
 	}
 

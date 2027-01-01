@@ -179,12 +179,10 @@ func gatherDB(r *Report, dbPath string) {
 	defer db.Close()
 
 	r.DB.Readable = true
-	var fk int
-	if err := db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err == nil {
-		r.DB.ForeignKeys = fk == 1
+	if fk, err := migrate.ForeignKeys(db); err == nil {
+		r.DB.ForeignKeys = fk
 	}
-	var mode string
-	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err == nil {
+	if mode, err := migrate.JournalMode(db); err == nil {
 		r.DB.WAL = mode == "wal" || mode == "WAL"
 	}
 }
@@ -236,8 +234,7 @@ func gatherSchemaStats(r *Report, dbPath string) {
 		r.Schema.Pending = append(r.Schema.Pending, m.Name)
 	}
 
-	var enrolled int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&enrolled); err == nil {
+	if enrolled, err := migrate.ProjectCount(db); err == nil {
 		r.Projects.EnrolledCount = enrolled
 	}
 
@@ -245,13 +242,10 @@ func gatherSchemaStats(r *Report, dbPath string) {
 	if ready != nil {
 		return
 	}
-	var total, resolved int
-	_ = db.QueryRow(`SELECT COUNT(*) FROM edges WHERE kind = ?`, store.EdgeCalls).Scan(&total)
-	_ = db.QueryRow(
-		`SELECT COUNT(*) FROM edges WHERE kind = ? AND to_symbol_id IS NOT NULL`,
-		store.EdgeCalls,
-	).Scan(&resolved)
-	r.Calls = &CallsReport{Resolved: resolved, Total: total}
+	total, resolved, err := migrate.GlobalCallCounts(db, store.EdgeCalls)
+	if err == nil {
+		r.Calls = &CallsReport{Resolved: resolved, Total: total}
+	}
 }
 
 func computeRepairs(r *Report) {

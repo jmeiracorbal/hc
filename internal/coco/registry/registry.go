@@ -1,7 +1,9 @@
 package registry
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -9,7 +11,7 @@ import (
 	"github.com/jmeiracorbal/hc/internal/config"
 	"github.com/jmeiracorbal/hc/internal/migrate"
 
-	_ "modernc.org/sqlite"
+	"github.com/jmeiracorbal/hc/internal/persistence/dbgen"
 )
 
 // Record is an installed coco row.
@@ -25,30 +27,38 @@ type Record struct {
 }
 
 // Open opens the shared hc.db (ensuring schema) for coco registry access.
-func Open() (*sql.DB, error) {
+func Open() (CocoRepository, error) {
 	path, err := config.EnsureSharedIndex()
 	if err != nil {
 		return nil, err
 	}
-	db, err := migrate.OpenDB(path)
+	db, err := migrate.OpenReady(path)
 	if err != nil {
 		return nil, err
 	}
-	empty, err := migrate.IsEmpty(db)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	if empty {
-		if _, err := migrate.ApplyPending(db); err != nil {
-			db.Close()
-			return nil, err
-		}
-	} else if err := migrate.CheckReady(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return db, nil
+	return &repository{db: db}, nil
+}
+
+// CocoRepository is the language extension persistence contract.
+type CocoRepository interface {
+	Upsert(Record) error
+	Get(id string) (Record, error)
+	List() ([]Record, error)
+	ByLanguage(language string) ([]Record, error)
+	Delete(id string) error
+	Close() error
+}
+
+var ErrNotFound = errors.New("coco not found")
+
+type repository struct {
+	db *sql.DB
+}
+
+var _ CocoRepository = (*repository)(nil)
+
+func (r *repository) Close() error {
+	return r.db.Close()
 }
 
 // DirForID returns the install directory for a coco id (author/name).
@@ -61,114 +71,91 @@ func DirForID(id string) (string, error) {
 }
 
 // Upsert inserts or replaces a coco record.
-func Upsert(db *sql.DB, rec Record) error {
-	if db == nil {
-		return fmt.Errorf("db is required")
-	}
-	if rec.ID == "" || rec.Language == "" || rec.Version == "" || rec.WasmPath == "" || rec.ManifestPath == "" {
-		return fmt.Errorf("id, language, version, wasm_path, manifest_path are required")
-	}
-	if rec.Contract == "" {
-		return fmt.Errorf("contract is required")
+func (r *repository) Upsert(rec Record) error {
+	if rec.ID == "" || rec.Language == "" || rec.Version == "" || rec.WasmPath == "" || rec.ManifestPath == "" || rec.Contract == "" {
+		return errors.New("id, language, version, contract, wasm_path, manifest_path are required")
 	}
 	if rec.InstalledAt.IsZero() {
 		rec.InstalledAt = time.Now().UTC()
 	}
-	_, err := db.Exec(`
-INSERT INTO cocos (id, language, version, priority, contract, wasm_path, manifest_path, installed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET
-  language=excluded.language,
-  version=excluded.version,
-  priority=excluded.priority,
-  contract=excluded.contract,
-  wasm_path=excluded.wasm_path,
-  manifest_path=excluded.manifest_path,
-  installed_at=excluded.installed_at
-`, rec.ID, rec.Language, rec.Version, rec.Priority, rec.Contract, rec.WasmPath, rec.ManifestPath, rec.InstalledAt.UTC().Format(time.RFC3339Nano))
-	return err
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := dbgen.New(tx).UpsertCoco(context.Background(), dbgen.UpsertCocoParams{
+		ID: rec.ID, Language: rec.Language, Version: rec.Version, Priority: int64(rec.Priority), Contract: rec.Contract,
+		WasmPath: rec.WasmPath, ManifestPath: rec.ManifestPath, InstalledAt: rec.InstalledAt.UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // List returns all installed coco records.
-func List(db *sql.DB) ([]Record, error) {
-	rows, err := db.Query(`SELECT id, language, version, priority, contract, wasm_path, manifest_path, installed_at FROM cocos ORDER BY id`)
+func (r *repository) List() ([]Record, error) {
+	rows, err := dbgen.New(r.db).ListCocos(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []Record
-	for rows.Next() {
-		var r Record
-		var at string
-		if err := rows.Scan(&r.ID, &r.Language, &r.Version, &r.Priority, &r.Contract, &r.WasmPath, &r.ManifestPath, &at); err != nil {
-			return nil, err
-		}
-		t, err := time.Parse(time.RFC3339Nano, at)
-		if err != nil {
-			t, err = time.Parse(time.RFC3339, at)
-			if err != nil {
-				return nil, fmt.Errorf("coco %s installed_at: %w", r.ID, err)
-			}
-		}
-		r.InstalledAt = t
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return records(rows)
 }
 
 // Get returns one record by id.
-func Get(db *sql.DB, id string) (Record, error) {
-	var r Record
-	var at string
-	err := db.QueryRow(`SELECT id, language, version, priority, contract, wasm_path, manifest_path, installed_at FROM cocos WHERE id = ?`, id).
-		Scan(&r.ID, &r.Language, &r.Version, &r.Priority, &r.Contract, &r.WasmPath, &r.ManifestPath, &at)
+func (r *repository) Get(id string) (Record, error) {
+	row, err := dbgen.New(r.db).GetCoco(context.Background(), dbgen.GetCocoParams{ID: id})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Record{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
 	if err != nil {
 		return Record{}, err
 	}
-	t, err := time.Parse(time.RFC3339Nano, at)
-	if err != nil {
-		t, err = time.Parse(time.RFC3339, at)
-		if err != nil {
-			return Record{}, err
-		}
-	}
-	r.InstalledAt = t
-	return r, nil
+	return record(row)
 }
 
 // Delete removes a coco record by id.
-func Delete(db *sql.DB, id string) error {
-	res, err := db.Exec(`DELETE FROM cocos WHERE id = ?`, id)
+func (r *repository) Delete(id string) error {
+	tx, err := r.db.Begin()
 	if err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
+	defer tx.Rollback()
+	n, err := dbgen.New(tx).DeleteCoco(context.Background(), dbgen.DeleteCocoParams{ID: id})
 	if err != nil {
 		return err
 	}
-	if n == 0 {
-		return fmt.Errorf("coco %s not found", id)
+	if n != 1 {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ByLanguage returns installed records with the given language key.
-func ByLanguage(db *sql.DB, language string) ([]Record, error) {
-	rows, err := db.Query(`SELECT id, language, version, priority, contract, wasm_path, manifest_path, installed_at FROM cocos WHERE language = ?`, language)
+func (r *repository) ByLanguage(language string) ([]Record, error) {
+	rows, err := dbgen.New(r.db).CocosByLanguage(context.Background(), dbgen.CocosByLanguageParams{Language: language})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	return records(rows)
+}
+
+func records(rows []dbgen.Coco) ([]Record, error) {
 	var out []Record
-	for rows.Next() {
-		var r Record
-		var at string
-		if err := rows.Scan(&r.ID, &r.Language, &r.Version, &r.Priority, &r.Contract, &r.WasmPath, &r.ManifestPath, &at); err != nil {
+	for _, row := range rows {
+		rec, err := record(row)
+		if err != nil {
 			return nil, err
 		}
-		t, _ := time.Parse(time.RFC3339Nano, at)
-		r.InstalledAt = t
-		out = append(out, r)
+		out = append(out, rec)
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+func record(row dbgen.Coco) (Record, error) {
+	at, err := time.Parse(time.RFC3339Nano, row.InstalledAt)
+	if err != nil {
+		return Record{}, fmt.Errorf("coco %s installed_at: %w", row.ID, err)
+	}
+	return Record{ID: row.ID, Language: row.Language, Version: row.Version, Priority: int(row.Priority),
+		Contract: row.Contract, WasmPath: row.WasmPath, ManifestPath: row.ManifestPath, InstalledAt: at}, nil
 }

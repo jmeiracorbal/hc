@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -33,10 +34,21 @@ func openTestStore(t *testing.T) *Store {
 	return st
 }
 
+func openTestWriter(t *testing.T) *indexWriter {
+	t.Helper()
+	st := openTestStore(t)
+	tx, err := st.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	return &indexWriter{projectQueries: projectQueries[*sql.Tx]{db: tx, projectID: st.projectID}}
+}
+
 func TestOpen_ForeignKeysEnabled(t *testing.T) {
 	st := openTestStore(t)
 	var on int
-	if err := st.db.QueryRow(`PRAGMA foreign_keys`).Scan(&on); err != nil {
+	if err := st.db.QueryRow(testsql.ForeignKeys).Scan(&on); err != nil {
 		t.Fatal(err)
 	}
 	if on != 1 {
@@ -45,8 +57,8 @@ func TestOpen_ForeignKeysEnabled(t *testing.T) {
 }
 
 func TestFK_RejectOrphanSymbol(t *testing.T) {
-	st := openTestStore(t)
-	err := st.InsertSymbols(999, []parsers.Symbol{{
+	st := openTestWriter(t)
+	err := st.insertSymbols(999, []parsers.Symbol{{
 		Name: "ghost", Kind: "function", LineStart: 1, LineEnd: 1,
 	}})
 	if err == nil {
@@ -55,8 +67,8 @@ func TestFK_RejectOrphanSymbol(t *testing.T) {
 }
 
 func TestFK_RejectOrphanEdge(t *testing.T) {
-	st := openTestStore(t)
-	err := st.InsertEdges([]EdgeInput{{
+	st := openTestWriter(t)
+	err := st.insertEdges([]EdgeInput{{
 		Kind:       EdgeCalls,
 		ToName:     "x",
 		FromFileID: 999,
@@ -68,12 +80,12 @@ func TestFK_RejectOrphanEdge(t *testing.T) {
 }
 
 func TestFK_DeleteFileCascades(t *testing.T) {
-	st := openTestStore(t)
-	fileID, err := st.UpsertFile("a.py", "sha-a", "python")
+	st := openTestWriter(t)
+	fileID, err := st.upsertFile("a.py", "sha-a", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileID, []parsers.Symbol{
+	if err := st.insertSymbols(fileID, []parsers.Symbol{
 		{Name: "foo", Kind: "function", LineStart: 1, LineEnd: 2},
 	}); err != nil {
 		t.Fatal(err)
@@ -82,7 +94,7 @@ func TestFK_DeleteFileCascades(t *testing.T) {
 	if err != nil || len(syms) != 1 {
 		t.Fatalf("syms=%v err=%v", syms, err)
 	}
-	if err := st.InsertEdges([]EdgeInput{{
+	if err := st.insertEdges([]EdgeInput{{
 		Kind:         EdgeCalls,
 		FromSymbolID: sql.NullInt64{Int64: syms[0].ID, Valid: true},
 		ToName:       "bar",
@@ -92,43 +104,51 @@ func TestFK_DeleteFileCascades(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.DeleteFile("a.py"); err != nil {
+	if err := st.deleteFile("a.py"); err != nil {
 		t.Fatal(err)
 	}
 
 	var nFiles, nSyms, nEdges, nFTS int
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM files`).Scan(&nFiles)
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM symbols`).Scan(&nSyms)
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM edges`).Scan(&nEdges)
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM symbols_fts`).Scan(&nFTS)
+	if err := st.db.QueryRow(testsql.CountFiles).Scan(&nFiles); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow(testsql.CountSymbols).Scan(&nSyms); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow(testsql.CountEdges).Scan(&nEdges); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow(testsql.CountFTS).Scan(&nFTS); err != nil {
+		t.Fatal(err)
+	}
 	if nFiles != 0 || nSyms != 0 || nEdges != 0 || nFTS != 0 {
 		t.Fatalf("after cascade files=%d symbols=%d edges=%d fts=%d", nFiles, nSyms, nEdges, nFTS)
 	}
 }
 
 func TestFK_DeleteCalleeSetsNull(t *testing.T) {
-	st := openTestStore(t)
-	callerFile, err := st.UpsertFile("caller.py", "sha-c", "python")
+	st := openTestWriter(t)
+	callerFile, err := st.upsertFile("caller.py", "sha-c", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	calleeFile, err := st.UpsertFile("callee.py", "sha-t", "python")
+	calleeFile, err := st.upsertFile("callee.py", "sha-t", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(callerFile, []parsers.Symbol{
+	if err := st.insertSymbols(callerFile, []parsers.Symbol{
 		{Name: "caller", Kind: "function", LineStart: 1, LineEnd: 3},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(calleeFile, []parsers.Symbol{
+	if err := st.insertSymbols(calleeFile, []parsers.Symbol{
 		{Name: "target", Kind: "function", LineStart: 1, LineEnd: 2},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	callers, _ := st.SymbolsByFile(callerFile)
 	callees, _ := st.SymbolsByFile(calleeFile)
-	if err := st.InsertEdges([]EdgeInput{{
+	if err := st.insertEdges([]EdgeInput{{
 		Kind:         EdgeCalls,
 		FromSymbolID: sql.NullInt64{Int64: callers[0].ID, Valid: true},
 		ToSymbolID:   sql.NullInt64{Int64: callees[0].ID, Valid: true},
@@ -139,13 +159,13 @@ func TestFK_DeleteCalleeSetsNull(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.DeleteFileSymbols(calleeFile); err != nil {
+	if err := st.deleteFileSymbols(calleeFile); err != nil {
 		t.Fatal(err)
 	}
 
 	var toID sql.NullInt64
 	var toName string
-	err = st.db.QueryRow(`SELECT to_symbol_id, to_name FROM edges WHERE kind = ?`, EdgeCalls).
+	err = st.db.QueryRow(testsql.EdgeTargetAndName, EdgeCalls).
 		Scan(&toID, &toName)
 	if err != nil {
 		t.Fatal(err)
@@ -159,27 +179,31 @@ func TestFK_DeleteCalleeSetsNull(t *testing.T) {
 }
 
 func TestFK_DeleteSymbolCleansFTS(t *testing.T) {
-	st := openTestStore(t)
-	fileID, err := st.UpsertFile("b.py", "sha-b", "python")
+	st := openTestWriter(t)
+	fileID, err := st.upsertFile("b.py", "sha-b", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileID, []parsers.Symbol{
+	if err := st.insertSymbols(fileID, []parsers.Symbol{
 		{Name: "keepme", Kind: "function", LineStart: 1, LineEnd: 1},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	var ftsBefore int
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM symbols_fts`).Scan(&ftsBefore)
+	if err := st.db.QueryRow(testsql.CountFTS).Scan(&ftsBefore); err != nil {
+		t.Fatal(err)
+	}
 	if ftsBefore != 1 {
 		t.Fatalf("fts before=%d want 1", ftsBefore)
 	}
 
-	if err := st.DeleteFileSymbols(fileID); err != nil {
+	if err := st.deleteFileSymbols(fileID); err != nil {
 		t.Fatal(err)
 	}
 	var ftsAfter int
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM symbols_fts`).Scan(&ftsAfter)
+	if err := st.db.QueryRow(testsql.CountFTS).Scan(&ftsAfter); err != nil {
+		t.Fatal(err)
+	}
 	if ftsAfter != 0 {
 		t.Fatalf("fts after=%d want 0", ftsAfter)
 	}
@@ -227,16 +251,21 @@ func TestTwoProjectIsolation(t *testing.T) {
 	}
 	defer s2.Close()
 
-	if _, err := s1.UpsertFile("a.py", "sha-1", "python"); err != nil {
+	if err := s1.ApplyIndex(IndexSnapshot{}, []FileUpdate{{Path: "a.py", SHA256: "sha-1", Language: "python"}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	f2, err := s2.UpsertFile("b.py", "sha-2", "python")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s2.InsertSymbols(f2, []parsers.Symbol{
-		{Name: "only_p2", Kind: "function", LineStart: 1, LineEnd: 1},
-	}); err != nil {
+	if err := s2.ApplyIndex(IndexSnapshot{}, []FileUpdate{{
+		Path: "b.py", SHA256: "sha-2", Language: "python",
+		Parsed: parsers.ParseResult{
+			Symbols: []parsers.Symbol{
+				{Name: "only_p2", Kind: "function", LineStart: 1, LineEnd: 3},
+			},
+			Refs: []parsers.Ref{
+				{Kind: parsers.RefCalls, FromName: "only_p2", ToName: "private_target", Line: 2},
+				{Kind: parsers.RefImports, ToName: "private_module", Line: 1},
+			},
+		},
+	}}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -268,5 +297,66 @@ func TestTwoProjectIsolation(t *testing.T) {
 	}
 	if len(hit2) != 1 {
 		t.Fatalf("p2 lookup=%+v", hit2)
+	}
+	sym := hit2[0]
+	if rows, err := s1.SymbolsByFile(sym.FileID); err != nil || len(rows) != 0 {
+		t.Fatalf("cross-project file symbols=%v err=%v", rows, err)
+	}
+	if names, err := s1.CalleeNames(sym.ID, 10); err != nil || len(names) != 0 {
+		t.Fatalf("cross-project callees=%v err=%v", names, err)
+	}
+	if imports, err := s1.importsOfFile(sym.FileID); err != nil || len(imports) != 0 {
+		t.Fatalf("cross-project imports=%v err=%v", imports, err)
+	}
+	if names, err := s2.CalleeNames(sym.ID, 10); err != nil || len(names) != 1 || names[0] != "private_target" {
+		t.Fatalf("own project callees=%v err=%v", names, err)
+	}
+	if hits, err := s1.FTSSearch("only_p2", 10); err != nil || len(hits) != 0 {
+		t.Fatalf("cross-project FTS hits=%v err=%v", hits, err)
+	}
+	if hits, err := s2.FTSSearch("only_p2", 10); err != nil || len(hits) != 1 {
+		t.Fatalf("own project FTS hits=%v err=%v", hits, err)
+	}
+}
+
+func TestProjectRepositoryDeleteIsAtomic(t *testing.T) {
+	st := openTestStore(t)
+	if err := st.ApplyIndex(IndexSnapshot{}, []FileUpdate{sourceUpdate("a.py", "hash", "keepme")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var seq int
+	var name, path string
+	if err := st.db.QueryRow(testsql.DatabaseList).Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if _, err := st.db.Exec(testsql.RejectDelete); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.DeleteProject(st.ProjectID()); err == nil {
+		t.Fatal("expected failed cascade")
+	}
+	if hits, err := st.FTSSearch("keepme", 10); err != nil || len(hits) != 1 {
+		t.Fatalf("failed deletion lost FTS state: %v, %v", hits, err)
+	}
+	if _, err := st.Snapshot(); err != nil {
+		t.Fatalf("failed deletion removed enrollment: %v", err)
+	}
+	if _, err := st.db.Exec(testsql.DropRejectDelete); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.DeleteProject(st.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Snapshot(); !errors.Is(err, ErrProjectNotEnrolled) {
+		t.Fatalf("expected deleted project, got %v", err)
+	}
+	var n int
+	if err := st.db.QueryRow(testsql.CountFTS).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("FTS rows=%d err=%v", n, err)
 	}
 }

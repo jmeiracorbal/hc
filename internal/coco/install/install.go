@@ -2,7 +2,6 @@ package install
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -135,21 +134,21 @@ func FromGitHub(ctx context.Context, ref string, replace bool) (Result, error) {
 }
 
 func finalize(ctx context.Context, man *manifest.Manifest, manSrc, wasmSrc, version string, replace bool) (Result, error) {
-	db, err := registry.Open()
+	repos, err := registry.Open()
 	if err != nil {
 		return Result{}, err
 	}
-	defer db.Close()
+	defer repos.Close()
 
-	if _, err := registry.Get(db, man.ID); err == nil {
+	if _, err := repos.Get(man.ID); err == nil {
 		if !replace {
 			return Result{}, fmt.Errorf("coco %s already installed; use --replace", man.ID)
 		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	} else if !errors.Is(err, registry.ErrNotFound) {
 		return Result{}, err
 	}
 
-	sameLang, err := registry.ByLanguage(db, man.Language)
+	sameLang, err := repos.ByLanguage(man.Language)
 	if err != nil {
 		return Result{}, err
 	}
@@ -196,7 +195,7 @@ func finalize(ctx context.Context, man *manifest.Manifest, manSrc, wasmSrc, vers
 		ManifestPath: manDest,
 		InstalledAt:  time.Now().UTC(),
 	}
-	if err := registry.Upsert(db, rec); err != nil {
+	if err := repos.Upsert(rec); err != nil {
 		return Result{}, err
 	}
 	return Result{ID: man.ID, Language: man.Language, Version: version, Dir: destDir}, nil
@@ -280,12 +279,12 @@ func Uninstall(id string) error {
 	if id == "" {
 		return fmt.Errorf("id is required")
 	}
-	db, err := registry.Open()
+	repos, err := registry.Open()
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	if err := registry.Delete(db, id); err != nil {
+	defer repos.Close()
+	if err := repos.Delete(id); err != nil {
 		return err
 	}
 	dir, err := registry.DirForID(id)
