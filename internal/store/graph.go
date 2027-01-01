@@ -197,12 +197,12 @@ func (s *Store) calleesOf(fromSymbolID int64) ([]EdgeLocus, error) {
 
 func (s *Store) containsOf(symbolID int64) ([]string, error) {
 	return s.queries().EdgeNamesBySymbol(context.Background(), dbgen.EdgeNamesBySymbolParams{
-		Kind: EdgeContains, SymbolID: sql.NullInt64{Int64: symbolID, Valid: true}, MaxRows: maxGraphList,
+		Kind: EdgeContains, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: symbolID, Valid: true}, MaxRows: maxGraphList,
 	})
 }
 
 func (s *Store) importsOfFile(fileID int64) ([]string, error) {
-	return s.queries().ImportsByFile(context.Background(), dbgen.ImportsByFileParams{Kind: EdgeImports, FileID: fileID, MaxRows: maxGraphList})
+	return s.queries().ImportsByFile(context.Background(), dbgen.ImportsByFileParams{Kind: EdgeImports, ProjectID: s.projectID, FileID: fileID, MaxRows: maxGraphList})
 }
 
 func (s *Store) importersOfFile(path string) ([]EdgeLocus, error) {
@@ -214,7 +214,8 @@ func (s *Store) importersOfFile(path string) ([]EdgeLocus, error) {
 		base = path[i+1:]
 	}
 	rows, err := s.queries().Importers(context.Background(), dbgen.ImportersParams{
-		Kind: EdgeImports, ProjectID: s.projectID, FilePath: path, BaseName: base, MaxRows: maxGraphList,
+		Kind: EdgeImports, ProjectID: s.projectID, FilePath: sql.NullString{String: path, Valid: true},
+		BaseName: sql.NullString{String: base, Valid: true}, MaxRows: maxGraphList,
 	})
 	if err != nil {
 		return nil, err
@@ -235,8 +236,6 @@ func lastSlash(p string) int {
 	return -1
 }
 
-
-
 // FanInCount returns how many call sites target this symbol (uncapped).
 func (s *Store) FanInCount(sym SymbolRow) (int, error) {
 	if err := s.requireProject(); err != nil {
@@ -254,7 +253,7 @@ func (s *Store) CalleeNames(symbolID int64, limit int) ([]string, error) {
 		return nil, fmt.Errorf("limit must be > 0")
 	}
 	return s.queries().EdgeNamesBySymbol(context.Background(), dbgen.EdgeNamesBySymbolParams{
-		Kind: EdgeCalls, SymbolID: sql.NullInt64{Int64: symbolID, Valid: true}, MaxRows: int64(limit),
+		Kind: EdgeCalls, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: symbolID, Valid: true}, MaxRows: int64(limit),
 	})
 }
 

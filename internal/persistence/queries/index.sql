@@ -32,7 +32,9 @@ VALUES (sqlc.arg(kind), sqlc.narg(from_symbol_id), sqlc.narg(to_symbol_id), sqlc
 ON CONFLICT(kind, from_symbol_id, to_name, from_file_id, line) DO NOTHING;
 
 -- name: SymbolsByFile :many
-SELECT * FROM symbols WHERE file_id = sqlc.arg(file_id) ORDER BY line_start;
+SELECT s.* FROM symbols s JOIN files f ON f.id = s.file_id
+WHERE f.project_id = sqlc.arg(project_id) AND s.file_id = sqlc.arg(file_id)
+ORDER BY s.line_start;
 
 -- name: ResetCallTargets :exec
 UPDATE edges SET to_symbol_id = NULL

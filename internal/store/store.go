@@ -13,7 +13,6 @@ import (
 	"github.com/jmeiracorbal/hc/internal/migrate"
 	"github.com/jmeiracorbal/hc/internal/parsers"
 	"github.com/jmeiracorbal/hc/internal/persistence/dbgen"
-
 )
 
 var (
@@ -496,7 +495,7 @@ func (s *indexWriter) insertEdges(edges []EdgeInput) error {
 }
 
 func (s *projectQueries[T]) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
-	rows, err := s.queries().SymbolsByFile(context.Background(), dbgen.SymbolsByFileParams{FileID: fileID})
+	rows, err := s.queries().SymbolsByFile(context.Background(), dbgen.SymbolsByFileParams{ProjectID: s.projectID, FileID: fileID})
 	if err != nil {
 		return nil, err
 	}
@@ -732,8 +731,6 @@ func (s *projectQueries[T]) AllFiles() ([]FileRow, error) {
 	}
 	return out, nil
 }
-
-
 
 func nullableText(s string) sql.NullString {
 	return sql.NullString{String: s, Valid: s != ""}

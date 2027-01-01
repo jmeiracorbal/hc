@@ -243,9 +243,15 @@ func TestTwoProjectIsolation(t *testing.T) {
 	}
 	if err := s2.ApplyIndex(IndexSnapshot{}, []FileUpdate{{
 		Path: "b.py", SHA256: "sha-2", Language: "python",
-		Parsed: parsers.ParseResult{Symbols: []parsers.Symbol{
-			{Name: "only_p2", Kind: "function", LineStart: 1, LineEnd: 1},
-		}},
+		Parsed: parsers.ParseResult{
+			Symbols: []parsers.Symbol{
+				{Name: "only_p2", Kind: "function", LineStart: 1, LineEnd: 3},
+			},
+			Refs: []parsers.Ref{
+				{Kind: parsers.RefCalls, FromName: "only_p2", ToName: "private_target", Line: 2},
+				{Kind: parsers.RefImports, ToName: "private_module", Line: 1},
+			},
+		},
 	}}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -278,5 +284,66 @@ func TestTwoProjectIsolation(t *testing.T) {
 	}
 	if len(hit2) != 1 {
 		t.Fatalf("p2 lookup=%+v", hit2)
+	}
+	sym := hit2[0]
+	if rows, err := s1.SymbolsByFile(sym.FileID); err != nil || len(rows) != 0 {
+		t.Fatalf("cross-project file symbols=%v err=%v", rows, err)
+	}
+	if names, err := s1.CalleeNames(sym.ID, 10); err != nil || len(names) != 0 {
+		t.Fatalf("cross-project callees=%v err=%v", names, err)
+	}
+	if imports, err := s1.importsOfFile(sym.FileID); err != nil || len(imports) != 0 {
+		t.Fatalf("cross-project imports=%v err=%v", imports, err)
+	}
+	if names, err := s2.CalleeNames(sym.ID, 10); err != nil || len(names) != 1 || names[0] != "private_target" {
+		t.Fatalf("own project callees=%v err=%v", names, err)
+	}
+	if hits, err := s1.FTSSearch("only_p2", 10); err != nil || len(hits) != 0 {
+		t.Fatalf("cross-project FTS hits=%v err=%v", hits, err)
+	}
+	if hits, err := s2.FTSSearch("only_p2", 10); err != nil || len(hits) != 1 {
+		t.Fatalf("own project FTS hits=%v err=%v", hits, err)
+	}
+}
+
+func TestProjectRepositoryDeleteIsAtomic(t *testing.T) {
+	st := openTestStore(t)
+	if err := st.ApplyIndex(IndexSnapshot{}, []FileUpdate{sourceUpdate("a.py", "hash", "keepme")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var seq int
+	var name, path string
+	if err := st.db.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if _, err := st.db.Exec("CREATE TRIGGER reject_delete BEFORE DELETE ON symbols BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.DeleteProject(st.ProjectID()); err == nil {
+		t.Fatal("expected failed cascade")
+	}
+	if hits, err := st.FTSSearch("keepme", 10); err != nil || len(hits) != 1 {
+		t.Fatalf("failed deletion lost FTS state: %v, %v", hits, err)
+	}
+	if _, err := st.Snapshot(); err != nil {
+		t.Fatalf("failed deletion removed enrollment: %v", err)
+	}
+	if _, err := st.db.Exec("DROP TRIGGER reject_delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.DeleteProject(st.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Snapshot(); !errors.Is(err, ErrProjectNotEnrolled) {
+		t.Fatalf("expected deleted project, got %v", err)
+	}
+	var n int
+	if err := st.db.QueryRow("SELECT COUNT(*) FROM symbols_fts").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("FTS rows=%d err=%v", n, err)
 	}
 }

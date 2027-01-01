@@ -27,10 +27,16 @@ WHERE e.kind = sqlc.arg(kind) AND e.from_symbol_id = sqlc.narg(symbol_id) AND f.
 ORDER BY e.line LIMIT sqlc.arg(max_rows);
 
 -- name: EdgeNamesBySymbol :many
-SELECT DISTINCT to_name FROM edges WHERE kind = sqlc.arg(kind) AND from_symbol_id = sqlc.narg(symbol_id) ORDER BY to_name LIMIT sqlc.arg(max_rows);
+SELECT DISTINCT e.to_name FROM edges e JOIN files f ON f.id = e.from_file_id
+WHERE e.kind = sqlc.arg(kind) AND f.project_id = sqlc.arg(project_id)
+  AND e.from_symbol_id = sqlc.narg(symbol_id)
+ORDER BY e.to_name LIMIT sqlc.arg(max_rows);
 
 -- name: ImportsByFile :many
-SELECT to_name FROM edges WHERE kind = sqlc.arg(kind) AND from_file_id = sqlc.arg(file_id) ORDER BY line LIMIT sqlc.arg(max_rows);
+SELECT e.to_name FROM edges e JOIN files f ON f.id = e.from_file_id
+WHERE e.kind = sqlc.arg(kind) AND f.project_id = sqlc.arg(project_id)
+  AND e.from_file_id = sqlc.arg(file_id)
+ORDER BY e.line LIMIT sqlc.arg(max_rows);
 
 -- name: Importers :many
 SELECT e.to_name, f.path, e.line FROM edges e JOIN files f ON f.id = e.from_file_id
