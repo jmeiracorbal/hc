@@ -223,7 +223,10 @@ func (w *walker) pythonImport(n *sitter.Node, current scope, module string) {
 func (w *walker) importRef(n *sitter.Node, current scope, module, member, alias string) {
 	if module == "" { return }
 	raw := text(n,w.source)
-	w.declare(n,raw,"import",raw,current,"","")
+	name := "import " + module
+	if member != "" { name += "." + member }
+	if alias != "" { name += " as " + alias }
+	w.declare(n,name,"import",raw,current,"","")
 	w.result.Refs = append(w.result.Refs, contract.Ref{Range: span(n), Kind: contract.RefImports,
 		FromID: current.id, TargetKind: contract.TargetModule, ToName: module, ToQualifier: member, Expression: raw, Alias: alias})
 }

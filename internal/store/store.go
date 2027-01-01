@@ -495,7 +495,7 @@ func (s *projectQueries[T]) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
 	}
 	var out []SymbolRow
 	for _, r := range rows {
-		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, "", sql.NullString{},r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,""))
+		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName,r.Path,r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module))
 	}
 	return out, nil
 }

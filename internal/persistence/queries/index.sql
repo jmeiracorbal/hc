@@ -35,7 +35,10 @@ INSERT INTO edges (kind, from_symbol_id, to_symbol_id, to_name, to_qualifier, fr
 VALUES (sqlc.arg(kind), sqlc.narg(from_symbol_id), sqlc.narg(to_symbol_id), sqlc.arg(to_name), sqlc.narg(to_qualifier), sqlc.arg(from_file_id), sqlc.arg(line), sqlc.arg(column_start), sqlc.arg(line_end), sqlc.arg(column_end), sqlc.arg(expression), sqlc.arg(target_kind), sqlc.narg(alias));
 
 -- name: SymbolsByFile :many
-SELECT s.* FROM symbols s JOIN files f ON f.id = s.file_id
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring,
+       s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end,
+       s.parent_identity, s.receiver, f.module
+FROM symbols s JOIN files f ON f.id = s.file_id
 WHERE f.project_id = sqlc.arg(project_id) AND s.file_id = sqlc.arg(file_id)
 ORDER BY s.line_start;
 
@@ -96,4 +99,5 @@ SELECT e.to_name, tf.path, COUNT(*) AS fan_in
 FROM edges e JOIN files ff ON ff.id = e.from_file_id
 LEFT JOIN symbols ts ON ts.id = e.to_symbol_id LEFT JOIN files tf ON tf.id = ts.file_id
 WHERE e.kind = sqlc.arg(kind) AND ff.project_id = sqlc.arg(project_id)
-GROUP BY e.to_name ORDER BY fan_in DESC, e.to_name LIMIT sqlc.arg(max_rows);
+  AND e.to_symbol_id IS NOT NULL
+GROUP BY e.to_symbol_id, ts.name, tf.path ORDER BY fan_in DESC, ts.name LIMIT sqlc.arg(max_rows);

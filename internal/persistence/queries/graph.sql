@@ -2,6 +2,10 @@
 SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end, s.parent_identity, s.receiver, f.module FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND lower(s.name) = lower(sqlc.arg(name))
 ORDER BY s.kind, f.path, s.line_start LIMIT 20;
 
+-- name: GraphSymbol :many
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end, s.parent_identity, s.receiver, f.module FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND s.name = sqlc.arg(name) AND s.kind <> 'import'
+ORDER BY s.kind, f.path, s.line_start LIMIT 2;
+
 -- name: LookupPrefix :many
 SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end, s.parent_identity, s.receiver, f.module FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND lower(s.name) LIKE lower(sqlc.arg(name)) || '%'
 ORDER BY s.kind, f.path, s.line_start LIMIT 20;
@@ -17,7 +21,7 @@ ORDER BY f.path, s.line_start;
 SELECT e.from_symbol_id AS symbol_id, fs.name AS symbol_name, f.path, e.line, fs.kind
 FROM edges e JOIN files f ON f.id = e.from_file_id LEFT JOIN symbols fs ON fs.id = e.from_symbol_id
 WHERE e.kind = sqlc.arg(kind) AND f.project_id = sqlc.arg(project_id)
-  AND (e.to_symbol_id = sqlc.narg(symbol_id) OR (e.to_symbol_id IS NULL AND e.to_name = sqlc.arg(symbol_name)))
+  AND e.to_symbol_id = sqlc.narg(symbol_id)
 ORDER BY f.path, e.line LIMIT sqlc.arg(max_rows);
 
 -- name: Callees :many
@@ -47,4 +51,4 @@ ORDER BY f.path, e.line LIMIT sqlc.arg(max_rows);
 -- name: FanIn :one
 SELECT COUNT(*) FROM edges e JOIN files f ON f.id = e.from_file_id
 WHERE e.kind = sqlc.arg(kind) AND f.project_id = sqlc.arg(project_id)
-  AND (e.to_symbol_id = sqlc.narg(symbol_id) OR (e.to_symbol_id IS NULL AND e.to_name = sqlc.arg(symbol_name)));
+  AND e.to_symbol_id = sqlc.narg(symbol_id);

@@ -11,24 +11,20 @@ import (
 
 const maxGraphList = 20
 
-// Explore returns structural neighborhood for the first matching symbol.
+// Explore returns the structural neighborhood of one exact, unambiguous declaration.
 func (s *Store) Explore(name string) (*ExploreResult, error) {
-	syms, err := s.LookupSymbol(name)
-	if err != nil {
+	sym, err := s.graphSymbol(name)
+	if err != nil || sym == nil {
 		return nil, err
 	}
-	if len(syms) == 0 {
-		return nil, nil
-	}
-	sym := syms[0]
-	out := &ExploreResult{Symbol: sym, Parent: sym.ParentName}
+	out := &ExploreResult{Symbol: *sym, Parent: sym.ParentName}
 
-	callers, err := s.callersOf(sym)
+	callers, err := s.TopCallers(*sym, maxGraphList)
 	if err != nil {
 		return nil, err
 	}
 	out.Callers = callers
-	fanIn, err := s.FanInCount(sym)
+	fanIn, err := s.FanInCount(*sym)
 	if err != nil {
 		return nil, err
 	}
@@ -58,15 +54,11 @@ func (s *Store) Explore(name string) (*ExploreResult, error) {
 
 // Impact returns direct callers and file-level importers (blast radius).
 func (s *Store) Impact(name string) (*ImpactResult, error) {
-	syms, err := s.LookupSymbol(name)
-	if err != nil {
+	sym, err := s.graphSymbol(name)
+	if err != nil || sym == nil {
 		return nil, err
 	}
-	if len(syms) == 0 {
-		return nil, nil
-	}
-	sym := syms[0]
-	callers, err := s.callersOf(sym)
+	callers, err := s.TopCallers(*sym, maxGraphList)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +66,7 @@ func (s *Store) Impact(name string) (*ImpactResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ImpactResult{Symbol: sym, Callers: callers, Importers: importers}, nil
+	return &ImpactResult{Symbol: *sym, Callers: callers, Importers: importers}, nil
 }
 
 // Path finds a calls-path from → to (BFS, max depth 6).
@@ -82,81 +74,50 @@ func (s *Store) Path(fromName, toName string) ([]PathHop, error) {
 	if fromName == "" || toName == "" {
 		return nil, fmt.Errorf("from and to are required")
 	}
-	fromSyms, err := s.LookupSymbol(fromName)
-	if err != nil {
-		return nil, err
-	}
-	if len(fromSyms) == 0 {
-		return nil, nil
-	}
-	start := fromSyms[0]
-
+	start, err := s.graphSymbol(fromName)
+	if err != nil || start == nil { return nil, err }
+	target, err := s.graphSymbol(toName)
+	if err != nil || target == nil { return nil, err }
 	type node struct {
-		sym   SymbolRow
-		hops  []PathHop
+		sym SymbolRow
+		hops []PathHop
 		depth int
 	}
-	queue := []node{{sym: start, depth: 0}}
-	seen := map[int64]struct{}{start.ID: {}}
-
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur.depth >= 6 {
-			continue
-		}
-		callees, err := s.calleesOf(cur.sym.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range callees {
-			hop := PathHop{
-				From: cur.sym,
-				To:   c.SymbolName,
-				Line: c.Line,
-				Path: c.Path,
-			}
-			if c.SymbolName == toName || (c.SymbolID != 0 && nameOfID(c) == toName) {
-				return append(append([]PathHop{}, cur.hops...), hop), nil
-			}
-			nextID := c.SymbolID
-			if nextID == 0 {
-				// hop solo si nombre exacto único (sin prefix fallback de LookupSymbol)
-				uid, ok, err := s.uniqueCallTargetID(c.SymbolName, cur.sym.FileID)
-				if err != nil || !ok {
-					continue
-				}
-				nextID = uid
-			}
-			if _, ok := seen[nextID]; ok {
-				continue
-			}
-			seen[nextID] = struct{}{}
-			nextSym, err := s.symbolByID(nextID)
-			if err != nil || nextSym == nil {
-				continue
-			}
-			queue = append(queue, node{
-				sym:   *nextSym,
-				hops:  append(append([]PathHop{}, cur.hops...), hop),
-				depth: cur.depth + 1,
-			})
+	queue := []node{{sym:*start}}
+	seen := map[int64]struct{}{start.ID:{}}
+	for len(queue)>0 {
+		cur:=queue[0]
+		queue=queue[1:]
+		if cur.depth>=6 { continue }
+		callees,err:=s.calleesOf(cur.sym.ID)
+		if err!=nil {return nil,err}
+		for _,c:=range callees {
+			if c.SymbolID==0 {continue}
+			hop:=PathHop{From:cur.sym,To:c.SymbolName,Line:c.Line,Path:c.Path}
+			hops:=append(append([]PathHop{},cur.hops...),hop)
+			if c.SymbolID==target.ID {return hops,nil}
+			if _,ok:=seen[c.SymbolID];ok {continue}
+			next,err:=s.symbolByID(c.SymbolID)
+			if err!=nil {return nil,err}
+			if next==nil {return nil,fmt.Errorf("resolved declaration %d is missing",c.SymbolID)}
+			seen[c.SymbolID]=struct{}{}
+			queue=append(queue,node{sym:*next,hops:hops,depth:cur.depth+1})
 		}
 	}
-	return nil, nil
+	return nil,nil
 }
 
-func nameOfID(c EdgeLocus) string {
-	return c.SymbolName
-}
-
-// uniqueCallTargetID returns the sole function|method|class with exact name in the project.
-func (s *Store) uniqueCallTargetID(name string, fromFileID int64) (int64, bool, error) {
-	if name == "" {
-		return 0, false, nil
-	}
-	ids, err := s.queries().TargetsInProject(context.Background(), dbgen.TargetsInProjectParams{ProjectID: s.projectID, Name: name,SourceFileID:fromFileID})
-	return uniqueID(ids, err)
+// graphSymbol uses exact declaration discovery only; a prefix or homonym
+// must never select a graph endpoint implicitly.
+func (s *Store) graphSymbol(name string) (*SymbolRow,error) {
+	if err:=s.requireProject();err!=nil{return nil,err}
+	rows,err:=s.queries().GraphSymbol(context.Background(),dbgen.GraphSymbolParams{ProjectID:s.projectID,Name:name})
+	if err!=nil{return nil,err}
+	if len(rows)==0{return nil,nil}
+	if len(rows)>1{return nil,fmt.Errorf("ambiguous declaration %q; inspect matching symbols with hc symbol",name)}
+	r:=rows[0]
+	row:=symbolRow(r.ID,r.FileID,r.Name,r.Kind,r.LineStart,r.LineEnd,r.Signature,r.Docstring,r.ParentName,r.Path,r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module)
+	return &row,nil
 }
 
 func (s *Store) symbolByID(id int64) (*SymbolRow, error) {
@@ -172,10 +133,6 @@ func (s *Store) symbolByID(id int64) (*SymbolRow, error) {
 	}
 	row := symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module)
 	return &row, nil
-}
-
-func (s *Store) callersOf(sym SymbolRow) ([]EdgeLocus, error) {
-	return s.TopCallers(sym, maxGraphList)
 }
 
 func (s *Store) calleesOf(fromSymbolID int64) ([]EdgeLocus, error) {
@@ -242,7 +199,7 @@ func (s *Store) FanInCount(sym SymbolRow) (int, error) {
 		return 0, err
 	}
 	n, err := s.queries().FanIn(context.Background(), dbgen.FanInParams{
-		Kind: EdgeCalls, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: sym.ID, Valid: true}, SymbolName: sym.Name,
+		Kind: EdgeCalls, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: sym.ID, Valid: true},
 	})
 	return int(n), err
 }
@@ -267,7 +224,7 @@ func (s *Store) TopCallers(sym SymbolRow, limit int) ([]EdgeLocus, error) {
 	}
 	rows, err := s.queries().Callers(context.Background(), dbgen.CallersParams{
 		Kind: EdgeCalls, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: sym.ID, Valid: true},
-		SymbolName: sym.Name, MaxRows: int64(limit),
+		MaxRows: int64(limit),
 	})
 	if err != nil {
 		return nil, err

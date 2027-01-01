@@ -675,6 +675,8 @@ func TestCanonicalIdentityPreservesHomonymsAndCallSites(t *testing.T) {
 	rows,err:=st.LookupSymbol("run")
 	if err!=nil||len(rows)!=2{t.Fatalf("rows=%+v err=%v",rows,err)}
 	if rows[0].CanonicalID==""||rows[0].CanonicalID==rows[1].CanonicalID||rows[0].ParentIdentity==rows[1].ParentIdentity{t.Fatalf("identities=%+v",rows)}
+	if _,err:=st.Explore("run");err==nil{t.Fatal("ambiguous declaration accepted")}
+	if row,err:=st.Explore("ru");err!=nil||row!=nil{t.Fatalf("prefix selected graph endpoint: %v %v",row,err)}
 	for _,row:=range rows {
 		names,err:=st.CalleeNames(row.ID,10)
 		if err!=nil{t.Fatal(err)}
@@ -686,4 +688,21 @@ func TestCanonicalIdentityPreservesHomonymsAndCallSites(t *testing.T) {
 	if _,err:=indexer.IndexPath(dir,true);err!=nil{t.Fatal(err)}
 	again,err:=st.LookupSymbol("run")
 	if err!=nil||len(again)!=2||again[0].CanonicalID!=rows[0].CanonicalID||again[1].CanonicalID!=rows[1].CanonicalID{t.Fatalf("identity changed: %+v %v",again,err)}
+}
+
+func TestUnresolvedReceiversAndCrossLanguageNamesDoNotBecomeEdges(t *testing.T) {
+	dir:=t.TempDir()
+	if err:=os.WriteFile(filepath.Join(dir,"main.py"),[]byte("def target():\n    pass\ndef caller(obj):\n    obj.target()\n    Foreign()\n"),0o644);err!=nil{t.Fatal(err)}
+	if err:=os.WriteFile(filepath.Join(dir,"main.go"),[]byte("package sample\nfunc Foreign() {}\n"),0o644);err!=nil{t.Fatal(err)}
+	dir=initProject(t,dir)
+	if _,err:=indexer.IndexPath(dir,false);err!=nil{t.Fatal(err)}
+	st:=openIndexed(t,dir);defer st.Close()
+	for _,name:=range []string{"target","Foreign"}{
+		ex,err:=st.Explore(name)
+		if err!=nil||ex==nil||ex.FanIn!=0{t.Fatalf("%s explore=%+v err=%v",name,ex,err)}
+		hops,err:=st.Path("caller",name)
+		if err!=nil||len(hops)!=0{t.Fatalf("%s hops=%v err=%v",name,hops,err)}
+	}
+	stats,err:=st.Stats()
+	if err!=nil||stats.CallsTotal!=2||stats.CallsResolved!=0||len(stats.Hotspots)!=0{t.Fatalf("stats=%+v err=%v",stats,err)}
 }

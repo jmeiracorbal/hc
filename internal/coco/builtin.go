@@ -22,7 +22,6 @@ func (b *builtin) Language() string     { return b.language }
 func (b *builtin) Extensions() []string { return append([]string(nil), b.extensions...) }
 func (b *builtin) Priority() int        { return b.priority }
 
-
 var (
 	builtinOnce sync.Once
 	builtins    []Coco
@@ -35,7 +34,6 @@ func Builtins() ([]Coco, error) {
 		type spec struct {
 			id, lang string
 			exts     []string
-			
 		}
 		specs := []spec{
 			{"hc/python", "python", []string{".py"}},

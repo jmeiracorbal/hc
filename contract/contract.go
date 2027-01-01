@@ -4,7 +4,7 @@ package contract
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"strconv"
 	"errors"
 	"fmt"
 	"strings"
@@ -59,8 +59,13 @@ func (s Symbol) LocalID() string {
 
 // Identity scopes a declaration to its project, language, module and source file.
 func Identity(project, language, module, path, localID string) string {
-	payload, _ := json.Marshal([]string{project, language, module, path, localID})
-	digest := sha256.Sum256(payload)
+	var payload strings.Builder
+	for _, part := range []string{project,language,module,path,localID} {
+		payload.WriteString(strconv.Itoa(len(part)))
+		payload.WriteByte(':')
+		payload.WriteString(part)
+	}
+	digest := sha256.Sum256([]byte(payload.String()))
 	return hex.EncodeToString(digest[:])
 }
 
