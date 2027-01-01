@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -47,7 +48,7 @@ func openTestWriter(t *testing.T) *indexWriter {
 func TestOpen_ForeignKeysEnabled(t *testing.T) {
 	st := openTestStore(t)
 	var on int
-	if err := st.db.QueryRow(`PRAGMA foreign_keys`).Scan(&on); err != nil {
+	if err := st.db.QueryRow(testsql.ForeignKeys).Scan(&on); err != nil {
 		t.Fatal(err)
 	}
 	if on != 1 {
@@ -108,10 +109,18 @@ func TestFK_DeleteFileCascades(t *testing.T) {
 	}
 
 	var nFiles, nSyms, nEdges, nFTS int
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM files`).Scan(&nFiles)
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM symbols`).Scan(&nSyms)
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM edges`).Scan(&nEdges)
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM symbols_fts`).Scan(&nFTS)
+	if err := st.db.QueryRow(testsql.CountFiles).Scan(&nFiles); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow(testsql.CountSymbols).Scan(&nSyms); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow(testsql.CountEdges).Scan(&nEdges); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow(testsql.CountFTS).Scan(&nFTS); err != nil {
+		t.Fatal(err)
+	}
 	if nFiles != 0 || nSyms != 0 || nEdges != 0 || nFTS != 0 {
 		t.Fatalf("after cascade files=%d symbols=%d edges=%d fts=%d", nFiles, nSyms, nEdges, nFTS)
 	}
@@ -156,7 +165,7 @@ func TestFK_DeleteCalleeSetsNull(t *testing.T) {
 
 	var toID sql.NullInt64
 	var toName string
-	err = st.db.QueryRow(`SELECT to_symbol_id, to_name FROM edges WHERE kind = ?`, EdgeCalls).
+	err = st.db.QueryRow(testsql.EdgeTargetAndName, EdgeCalls).
 		Scan(&toID, &toName)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +190,9 @@ func TestFK_DeleteSymbolCleansFTS(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ftsBefore int
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM symbols_fts`).Scan(&ftsBefore)
+	if err := st.db.QueryRow(testsql.CountFTS).Scan(&ftsBefore); err != nil {
+		t.Fatal(err)
+	}
 	if ftsBefore != 1 {
 		t.Fatalf("fts before=%d want 1", ftsBefore)
 	}
@@ -190,7 +201,9 @@ func TestFK_DeleteSymbolCleansFTS(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ftsAfter int
-	_ = st.db.QueryRow(`SELECT COUNT(*) FROM symbols_fts`).Scan(&ftsAfter)
+	if err := st.db.QueryRow(testsql.CountFTS).Scan(&ftsAfter); err != nil {
+		t.Fatal(err)
+	}
 	if ftsAfter != 0 {
 		t.Fatalf("fts after=%d want 0", ftsAfter)
 	}
@@ -313,7 +326,7 @@ func TestProjectRepositoryDeleteIsAtomic(t *testing.T) {
 	}
 	var seq int
 	var name, path string
-	if err := st.db.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+	if err := st.db.QueryRow(testsql.DatabaseList).Scan(&seq, &name, &path); err != nil {
 		t.Fatal(err)
 	}
 	admin, err := Open(path)
@@ -321,7 +334,7 @@ func TestProjectRepositoryDeleteIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer admin.Close()
-	if _, err := st.db.Exec("CREATE TRIGGER reject_delete BEFORE DELETE ON symbols BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"); err != nil {
+	if _, err := st.db.Exec(testsql.RejectDelete); err != nil {
 		t.Fatal(err)
 	}
 	if err := admin.DeleteProject(st.ProjectID()); err == nil {
@@ -333,7 +346,7 @@ func TestProjectRepositoryDeleteIsAtomic(t *testing.T) {
 	if _, err := st.Snapshot(); err != nil {
 		t.Fatalf("failed deletion removed enrollment: %v", err)
 	}
-	if _, err := st.db.Exec("DROP TRIGGER reject_delete"); err != nil {
+	if _, err := st.db.Exec(testsql.DropRejectDelete); err != nil {
 		t.Fatal(err)
 	}
 	if err := admin.DeleteProject(st.ProjectID()); err != nil {
@@ -343,7 +356,7 @@ func TestProjectRepositoryDeleteIsAtomic(t *testing.T) {
 		t.Fatalf("expected deleted project, got %v", err)
 	}
 	var n int
-	if err := st.db.QueryRow("SELECT COUNT(*) FROM symbols_fts").Scan(&n); err != nil || n != 0 {
+	if err := st.db.QueryRow(testsql.CountFTS).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("FTS rows=%d err=%v", n, err)
 	}
 }

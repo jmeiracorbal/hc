@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/hc/internal/migrate"
+	"github.com/jmeiracorbal/hc/internal/testsql"
 
 	_ "modernc.org/sqlite"
 )
@@ -25,55 +26,7 @@ func openRaw(t *testing.T, path string) *sql.DB {
 // seedV4 creates a v4 shared schema without edges.to_qualifier.
 func seedV4(t *testing.T, db *sql.DB) {
 	t.Helper()
-	_, err := db.Exec(`
-CREATE TABLE meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE projects (
-    id          TEXT PRIMARY KEY,
-    root        TEXT NOT NULL UNIQUE,
-    enrolled_at INTEGER NOT NULL
-);
-CREATE TABLE files (
-    id          INTEGER PRIMARY KEY,
-    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    path        TEXT NOT NULL,
-    sha256      TEXT NOT NULL,
-    language    TEXT,
-    indexed_at  INTEGER NOT NULL,
-    UNIQUE(project_id, path)
-);
-CREATE TABLE symbols (
-    id          INTEGER PRIMARY KEY,
-    file_id     INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
-    name        TEXT NOT NULL,
-    kind        TEXT NOT NULL,
-    line_start  INTEGER NOT NULL,
-    line_end    INTEGER NOT NULL,
-    signature   TEXT,
-    docstring   TEXT,
-    parent_name TEXT
-);
-CREATE TABLE edges (
-    id             INTEGER PRIMARY KEY,
-    kind           TEXT NOT NULL,
-    from_symbol_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
-    to_symbol_id   INTEGER REFERENCES symbols(id) ON DELETE SET NULL,
-    to_name        TEXT NOT NULL,
-    from_file_id   INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
-    line           INTEGER NOT NULL,
-    UNIQUE(kind, from_symbol_id, to_name, from_file_id, line)
-);
-INSERT INTO meta (key, value) VALUES ('schema_version', '4');
-INSERT INTO projects (id, root, enrolled_at) VALUES ('p1', '/tmp/p1', 1);
-INSERT INTO files (id, project_id, path, sha256, language, indexed_at)
- VALUES (1, 'p1', 'a.py', 'sha', 'python', 1);
-INSERT INTO symbols (id, file_id, name, kind, line_start, line_end)
- VALUES (1, 1, 'foo', 'function', 1, 2);
-INSERT INTO edges (kind, from_symbol_id, to_name, from_file_id, line)
- VALUES ('calls', 1, 'bar', 1, 2);
-`)
+	_, err := db.Exec(testsql.SeedV4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +36,7 @@ func hasToQualifier(t *testing.T, db *sql.DB) bool {
 	t.Helper()
 	var n int
 	if err := db.QueryRow(
-		`SELECT COUNT(*) FROM pragma_table_info('edges') WHERE name = 'to_qualifier'`,
+		testsql.HasToQualifier,
 	).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
@@ -113,18 +66,18 @@ func TestApplyPending_V4ToCurrent(t *testing.T) {
 		t.Fatalf("version=%d err=%v want %d", ver, err, migrate.CurrentSchema())
 	}
 	var cocos int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='cocos'`).Scan(&cocos); err != nil || cocos != 1 {
+	if err := db.QueryRow(testsql.HasCocos).Scan(&cocos); err != nil || cocos != 1 {
 		t.Fatalf("cocos table missing: count=%d err=%v", cocos, err)
 	}
 	var root string
-	if err := db.QueryRow(`SELECT root FROM projects WHERE id='p1'`).Scan(&root); err != nil {
+	if err := db.QueryRow(testsql.ProjectRoot, "p1").Scan(&root); err != nil {
 		t.Fatal(err)
 	}
 	if root != "/tmp/p1" {
 		t.Fatalf("data lost: root=%q", root)
 	}
 	var edgeCount int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM edges`).Scan(&edgeCount); err != nil {
+	if err := db.QueryRow(testsql.CountEdges).Scan(&edgeCount); err != nil {
 		t.Fatal(err)
 	}
 	if edgeCount != 0 {
@@ -157,7 +110,7 @@ func TestPending_SchemaAhead(t *testing.T) {
 		t.Fatal(err)
 	}
 	ahead := migrate.CurrentSchema() + 1
-	if _, err := db.Exec(`UPDATE meta SET value=? WHERE key='schema_version'`, strconv.Itoa(ahead)); err != nil {
+	if _, err := db.Exec(testsql.SetSchemaVersion, strconv.Itoa(ahead)); err != nil {
 		t.Fatal(err)
 	}
 	_, have, want, err := migrate.Pending(db)
@@ -219,7 +172,7 @@ func TestApplyPendingV6InvalidatesOnlyDerivedIndex(t *testing.T) {
 			_ = tx.Rollback()
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec("INSERT INTO meta(key,value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", strconv.Itoa(migration.Version)); err != nil {
+		if _, err := tx.Exec(testsql.SetSchemaVersion, strconv.Itoa(migration.Version)); err != nil {
 			_ = tx.Rollback()
 			t.Fatal(err)
 		}
@@ -227,28 +180,31 @@ func TestApplyPendingV6InvalidatesOnlyDerivedIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(`
-INSERT INTO projects(id,root,enrolled_at) VALUES ('p1','/p1',1),('p2','/p2',1);
-INSERT INTO files(id,project_id,path,sha256,language,indexed_at) VALUES (1,'p1','a.py','valid-hash','python',1),(2,'p2','b.py','valid-hash','python',1);
-INSERT INTO symbols(id,file_id,name,kind,line_start,line_end) VALUES (1,1,'foo','function',1,2);
-INSERT INTO symbols_fts(rowid,name,kind,signature,docstring) VALUES (1,'foo','function','',''),(999,'orphan','function','','');
-INSERT INTO edges(kind,from_symbol_id,to_name,from_file_id,line) VALUES ('calls',1,'bar',1,2);
-INSERT INTO cocos(id,language,version,priority,contract,wasm_path,manifest_path,installed_at) VALUES ('test/lang','test','1',1,'wasm/v1','/test.wasm','/test.toml','now');
-`); err != nil {
+	if _, err := db.Exec(testsql.SeedV6); err != nil {
 		t.Fatal(err)
 	}
 	applied, err := migrate.ApplyPending(db)
 	if err != nil || len(applied) != 1 || applied[0] != 7 {
 		t.Fatalf("applied=%v err=%v", applied, err)
 	}
-	for table, want := range map[string]int{"files": 0, "symbols": 0, "edges": 0, "symbols_fts": 0, "projects": 2, "cocos": 1} {
+	for _, check := range []struct {
+		name, query string
+		want        int
+	}{
+		{"files", testsql.CountFiles, 0},
+		{"symbols", testsql.CountSymbols, 0},
+		{"edges", testsql.CountEdges, 0},
+		{"symbols_fts", testsql.CountFTS, 0},
+		{"projects", testsql.CountProjects, 2},
+		{"cocos", testsql.CountCocos, 1},
+	} {
 		var n int
-		if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil || n != want {
-			t.Fatalf("%s count=%d want=%d err=%v", table, n, want, err)
+		if err := db.QueryRow(check.query).Scan(&n); err != nil || n != check.want {
+			t.Fatalf("%s count=%d want=%d err=%v", check.name, n, check.want, err)
 		}
 	}
 	var revision string
-	if err := db.QueryRow("SELECT index_revision FROM projects WHERE id='p1'").Scan(&revision); err != nil || revision != "" {
+	if err := db.QueryRow(testsql.ProjectRevision, "p1").Scan(&revision); err != nil || revision != "" {
 		t.Fatalf("revision=%q err=%v", revision, err)
 	}
 	if applied, err := migrate.ApplyPending(db); err != nil || len(applied) != 0 {

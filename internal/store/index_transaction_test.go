@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
 func sourceUpdate(path, hash, name string, refs ...parsers.Ref) FileUpdate {
@@ -36,15 +37,15 @@ func TestApplyIndexRollsBackOnWriteFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name, trigger string
 	}{
-		{"symbol", "CREATE TRIGGER reject_update BEFORE INSERT ON symbols WHEN NEW.name = 'rejected' BEGIN SELECT RAISE(ABORT, 'injected symbol failure'); END"},
-		{"resolution", "CREATE TRIGGER reject_update BEFORE UPDATE OF to_symbol_id ON edges BEGIN SELECT RAISE(ABORT, 'injected resolution failure'); END"},
+		{"symbol", testsql.RejectSymbolUpdate},
+		{"resolution", testsql.RejectResolutionUpdate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := st.db.Exec(tc.trigger); err != nil {
 				t.Fatal(err)
 			}
 			defer func() {
-				if _, err := st.db.Exec("DROP TRIGGER reject_update"); err != nil {
+				if _, err := st.db.Exec(testsql.DropRejectUpdate); err != nil {
 					t.Error(err)
 				}
 			}()
@@ -91,7 +92,7 @@ func TestApplyIndexRejectsStaleConcurrentScan(t *testing.T) {
 	}
 	var seq int
 	var name, path string
-	if err := st.db.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+	if err := st.db.QueryRow(testsql.DatabaseList).Scan(&seq, &name, &path); err != nil {
 		t.Fatal(err)
 	}
 	second, err := OpenForProject(path, st.projectID)

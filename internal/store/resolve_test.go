@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
 func TestResolveAllEdges_SameFilePreference(t *testing.T) {
@@ -63,7 +64,7 @@ func TestResolveAllEdges_SameFilePreference(t *testing.T) {
 
 	var toID sql.NullInt64
 	err = st.db.QueryRow(
-		`SELECT to_symbol_id FROM edges WHERE kind = ? AND from_file_id = ? AND to_name = ?`,
+		testsql.EdgeTarget,
 		EdgeCalls, fileA, "normalize",
 	).Scan(&toID)
 	if err != nil {
@@ -129,7 +130,7 @@ func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
 
 	var toID sql.NullInt64
 	err = st.db.QueryRow(
-		`SELECT to_symbol_id FROM edges WHERE kind = ? AND from_file_id = ? AND to_name = ?`,
+		testsql.EdgeTarget,
 		EdgeCalls, fileC, "foo",
 	).Scan(&toID)
 	if err != nil {
@@ -193,7 +194,7 @@ func TestResolveAllEdges_QualifierDisambiguates(t *testing.T) {
 
 	var toID sql.NullInt64
 	err = st.db.QueryRow(
-		`SELECT to_symbol_id FROM edges WHERE kind = ? AND from_file_id = ? AND to_name = ?`,
+		testsql.EdgeTarget,
 		EdgeCalls, fileID, "run",
 	).Scan(&toID)
 	if err != nil {
@@ -254,7 +255,7 @@ func TestResolveAllEdges_AmbiguousBareNameNULL(t *testing.T) {
 
 	var toID sql.NullInt64
 	err = st.db.QueryRow(
-		`SELECT to_symbol_id FROM edges WHERE kind = ? AND from_file_id = ? AND to_name = ?`,
+		testsql.EdgeTarget,
 		EdgeCalls, fileID, "run",
 	).Scan(&toID)
 	if err != nil {
