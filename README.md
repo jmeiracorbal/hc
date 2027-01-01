@@ -262,7 +262,7 @@ Flavors (e.g. `java` vs `java-springboot`) are separate coco ids with different 
 
 **Incremental by default**: `hc update` re-indexes only files whose SHA-256 has changed and prunes deleted files. Full re-index with `hc index --force`.
 
-**Forward-only schema**: migrations apply forward; backups are automatic; restore via `--restore-backup`.
+**Forward-only schema**: migrations apply forward; backups are automatic; restore via `--restore-backup`. The atomic-index schema migration invalidates the previously derived index while preserving enrolled projects and installed cocos. The next `hc update` rebuilds the project index.
 
 ## Development
 

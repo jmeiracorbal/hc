@@ -15,7 +15,7 @@ const (
 	MarkerFile = ".hc"
 	// DBFile is the shared SQLite database under the data root.
 	DBFile           = "hc.db"
-	SchemaVersion    = 6
+	SchemaVersion    = 7
 	SchemaVersionKey = "schema_version"
 	// DataDirName is the directory under ~/.local/share for shared state.
 	DataDirName = "hc"

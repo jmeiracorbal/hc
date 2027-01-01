@@ -36,12 +36,12 @@ func openTestStore(t *testing.T) *Store {
 func openTestWriter(t *testing.T) *indexWriter {
 	t.Helper()
 	st := openTestStore(t)
-	tx, err := st.conn.Begin()
+	tx, err := st.db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback() })
-	return &indexWriter{projectQueries: projectQueries{db: tx, projectID: st.projectID}}
+	return &indexWriter{projectQueries: projectQueries[*sql.Tx]{db: tx, projectID: st.projectID}}
 }
 
 func TestOpen_ForeignKeysEnabled(t *testing.T) {
@@ -238,10 +238,10 @@ func TestTwoProjectIsolation(t *testing.T) {
 	}
 	defer s2.Close()
 
-	if err := s1.ApplyIndex(nil, []FileUpdate{{Path: "a.py", SHA256: "sha-1", Language: "python"}}, nil); err != nil {
+	if err := s1.ApplyIndex(IndexSnapshot{}, []FileUpdate{{Path: "a.py", SHA256: "sha-1", Language: "python"}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s2.ApplyIndex(nil, []FileUpdate{{
+	if err := s2.ApplyIndex(IndexSnapshot{}, []FileUpdate{{
 		Path: "b.py", SHA256: "sha-2", Language: "python",
 		Parsed: parsers.ParseResult{Symbols: []parsers.Symbol{
 			{Name: "only_p2", Kind: "function", LineStart: 1, LineEnd: 1},

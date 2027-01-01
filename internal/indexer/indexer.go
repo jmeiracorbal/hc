@@ -52,12 +52,12 @@ func IndexPath(start string, force bool) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	expected, err := st.AllFiles()
+	expected, err := st.Snapshot()
 	if err != nil {
 		return Result{}, err
 	}
-	previous := make(map[string]store.FileRow, len(expected))
-	for _, f := range expected {
+	previous := make(map[string]store.FileRow, len(expected.Files))
+	for _, f := range expected.Files {
 		previous[f.Path] = f
 	}
 
@@ -122,7 +122,7 @@ func IndexPath(start string, force bool) (Result, error) {
 	}
 
 	var removed []string
-	for _, f := range expected {
+	for _, f := range expected.Files {
 		if _, ok := seen[f.Path]; !ok {
 			removed = append(removed, f.Path)
 		}

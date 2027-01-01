@@ -55,6 +55,11 @@ var Migrations = []Migration{
 		Name:    "cocos_registry",
 		Up:      upEnsureV6Cocos,
 	},
+	{
+		Version: 7,
+		Name:    "atomic_index_publication",
+		Up:      upAtomicIndexPublication,
+	},
 }
 
 const baselineSQL = `
@@ -354,6 +359,27 @@ CREATE TABLE IF NOT EXISTS cocos (
     installed_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cocos_language ON cocos(language);
+`)
+	return err
+}
+
+// upAtomicIndexPublication discards derived data written without atomic guarantees.
+// Project enrollment and the extension registry remain intact.
+func upAtomicIndexPublication(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+ALTER TABLE projects ADD COLUMN index_revision TEXT NOT NULL DEFAULT '';
+DELETE FROM edges;
+DELETE FROM symbols;
+DELETE FROM files;
+CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
+    name, kind, signature, docstring,
+    tokenize='trigram'
+);
+DELETE FROM symbols_fts;
+CREATE TRIGGER IF NOT EXISTS symbols_ad_fts
+AFTER DELETE ON symbols BEGIN
+    DELETE FROM symbols_fts WHERE rowid = OLD.id;
+END;
 `)
 	return err
 }

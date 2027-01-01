@@ -26,10 +26,10 @@ func TestApplyIndexRollsBackOnWriteFailure(t *testing.T) {
 		}),
 		sourceUpdate("target.py", "old-target", "target"),
 	}
-	if err := st.ApplyIndex(nil, initial, nil); err != nil {
+	if err := st.ApplyIndex(IndexSnapshot{}, initial, nil); err != nil {
 		t.Fatal(err)
 	}
-	before, err := st.AllFiles()
+	before, err := st.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +57,8 @@ func TestApplyIndexRollsBackOnWriteFailure(t *testing.T) {
 			if err := st.ApplyIndex(before, updates, []string{"target.py"}); err == nil {
 				t.Fatal("expected write failure")
 			}
-			after, err := st.AllFiles()
-			if err != nil || !slices.Equal(before, after) {
+			after, err := st.Snapshot()
+			if err != nil || before.Revision != after.Revision || !slices.Equal(before.Files, after.Files) {
 				t.Fatalf("metadata changed: %v, %v", after, err)
 			}
 			hits, err := st.FTSSearch("caller", 20)
@@ -86,7 +86,7 @@ func TestApplyIndexRollsBackOnWriteFailure(t *testing.T) {
 
 func TestApplyIndexRejectsStaleConcurrentScan(t *testing.T) {
 	st := openTestStore(t)
-	if err := st.ApplyIndex(nil, []FileUpdate{sourceUpdate("a.py", "old", "old")}, nil); err != nil {
+	if err := st.ApplyIndex(IndexSnapshot{}, []FileUpdate{sourceUpdate("a.py", "old", "old")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	var seq int
@@ -99,7 +99,7 @@ func TestApplyIndexRejectsStaleConcurrentScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	snapshot, err := st.AllFiles()
+	snapshot, err := st.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,5 +112,52 @@ func TestApplyIndexRejectsStaleConcurrentScan(t *testing.T) {
 	files, err := st.AllFiles()
 	if err != nil || len(files) != 1 || files[0].SHA256 != "new" {
 		t.Fatalf("newer snapshot overwritten: %v, %v", files, err)
+	}
+}
+
+func TestApplyIndexRejectsStaleScanAfterSameHashPublication(t *testing.T) {
+	st := openTestStore(t)
+	update := sourceUpdate("a.py", "same-hash", "original")
+	if err := st.ApplyIndex(IndexSnapshot{}, []FileUpdate{update}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A forced rebuild can publish the same file hash within the same second.
+	if err := st.ApplyIndex(before, []FileUpdate{update}, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Revision == after.Revision {
+		t.Fatal("publication did not change revision")
+	}
+	if err := st.ApplyIndex(before, []FileUpdate{sourceUpdate("a.py", "stale", "stale")}, nil); !errors.Is(err, ErrIndexChanged) {
+		t.Fatalf("expected stale snapshot rejection, got %v", err)
+	}
+	if err := st.ApplyIndex(after, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	unchanged, err := st.Snapshot()
+	if err != nil || unchanged.Revision != after.Revision {
+		t.Fatalf("no-op changed revision: %v, %v", unchanged, err)
+	}
+}
+
+func TestApplyIndexRejectsInvalidReference(t *testing.T) {
+	st := openTestStore(t)
+	update := sourceUpdate("a.py", "hash", "caller", parsers.Ref{
+		Kind: "invalid", ToName: "target", Line: 2,
+	})
+	if err := st.ApplyIndex(IndexSnapshot{}, []FileUpdate{update}, nil); err == nil {
+		t.Fatal("expected invalid reference error")
+	}
+	snapshot, err := st.Snapshot()
+	if err != nil || len(snapshot.Files) != 0 || snapshot.Revision != "" {
+		t.Fatalf("invalid result was published: %v, %v", snapshot, err)
 	}
 }

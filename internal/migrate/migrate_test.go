@@ -90,7 +90,7 @@ func hasToQualifier(t *testing.T, db *sql.DB) bool {
 	return n > 0
 }
 
-func TestApplyPending_V4ToV5(t *testing.T) {
+func TestApplyPending_V4ToCurrent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hc.db")
 	db := openRaw(t, path)
 	seedV4(t, db)
@@ -102,8 +102,8 @@ func TestApplyPending_V4ToV5(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 2 || applied[0] != 5 || applied[1] != 6 {
-		t.Fatalf("applied=%v want [5 6]", applied)
+	if len(applied) != 3 || applied[0] != 5 || applied[1] != 6 || applied[2] != 7 {
+		t.Fatalf("applied=%v want [5 6 7]", applied)
 	}
 	if !hasToQualifier(t, db) {
 		t.Fatal("expected to_qualifier after migrate")
@@ -127,12 +127,12 @@ func TestApplyPending_V4ToV5(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM edges`).Scan(&edgeCount); err != nil {
 		t.Fatal(err)
 	}
-	if edgeCount != 1 {
-		t.Fatalf("edges=%d want 1", edgeCount)
+	if edgeCount != 0 {
+		t.Fatalf("untrusted edges=%d want 0", edgeCount)
 	}
 }
 
-func TestApplyPending_V5Noop(t *testing.T) {
+func TestApplyPending_CurrentNoop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hc.db")
 	db := openRaw(t, path)
 	if _, err := migrate.ApplyPending(db); err != nil {
@@ -201,5 +201,57 @@ func TestBackup(t *testing.T) {
 	}
 	if bak == "" {
 		t.Fatal("empty bak path")
+	}
+}
+
+func TestApplyPendingV6InvalidatesOnlyDerivedIndex(t *testing.T) {
+	db := openRaw(t, filepath.Join(t.TempDir(), "hc.db"))
+	// Apply the actual v5/v6 migrations, then seed data written before atomic indexing.
+	for _, migration := range migrate.Migrations {
+		if migration.Version > 6 {
+			break
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migration.Up(tx); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec("INSERT INTO meta(key,value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", strconv.Itoa(migration.Version)); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`
+INSERT INTO projects(id,root,enrolled_at) VALUES ('p1','/p1',1),('p2','/p2',1);
+INSERT INTO files(id,project_id,path,sha256,language,indexed_at) VALUES (1,'p1','a.py','valid-hash','python',1),(2,'p2','b.py','valid-hash','python',1);
+INSERT INTO symbols(id,file_id,name,kind,line_start,line_end) VALUES (1,1,'foo','function',1,2);
+INSERT INTO symbols_fts(rowid,name,kind,signature,docstring) VALUES (1,'foo','function','',''),(999,'orphan','function','','');
+INSERT INTO edges(kind,from_symbol_id,to_name,from_file_id,line) VALUES ('calls',1,'bar',1,2);
+INSERT INTO cocos(id,language,version,priority,contract,wasm_path,manifest_path,installed_at) VALUES ('test/lang','test','1',1,'wasm/v1','/test.wasm','/test.toml','now');
+`); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := migrate.ApplyPending(db)
+	if err != nil || len(applied) != 1 || applied[0] != 7 {
+		t.Fatalf("applied=%v err=%v", applied, err)
+	}
+	for table, want := range map[string]int{"files": 0, "symbols": 0, "edges": 0, "symbols_fts": 0, "projects": 2, "cocos": 1} {
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil || n != want {
+			t.Fatalf("%s count=%d want=%d err=%v", table, n, want, err)
+		}
+	}
+	var revision string
+	if err := db.QueryRow("SELECT index_revision FROM projects WHERE id='p1'").Scan(&revision); err != nil || revision != "" {
+		t.Fatalf("revision=%q err=%v", revision, err)
+	}
+	if applied, err := migrate.ApplyPending(db); err != nil || len(applied) != 0 {
+		t.Fatalf("repeated migration applied=%v err=%v", applied, err)
 	}
 }

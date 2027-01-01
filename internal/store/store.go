@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"time"
 
@@ -35,14 +34,13 @@ type queryExecutor interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-type projectQueries struct {
-	db        queryExecutor
+type projectQueries[T queryExecutor] struct {
+	db        T
 	projectID string
 }
 
 type Store struct {
-	projectQueries
-	conn *sql.DB
+	projectQueries[*sql.DB]
 }
 
 // FileUpdate is a validated source snapshot to publish.
@@ -54,7 +52,13 @@ type FileUpdate struct {
 }
 
 type indexWriter struct {
-	projectQueries
+	projectQueries[*sql.Tx]
+}
+
+// IndexSnapshot is the committed project state observed before scanning.
+type IndexSnapshot struct {
+	Revision string
+	Files    []FileRow
 }
 
 var ErrIndexChanged = errors.New("project index changed during scan; retry the update")
@@ -160,7 +164,7 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{projectQueries: projectQueries{db: db}, conn: db}
+	s := &Store{projectQueries: projectQueries[*sql.DB]{db: db}}
 	if err := s.assertForeignKeys(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -219,7 +223,7 @@ func (s *Store) ProjectID() string {
 	return s.projectID
 }
 
-func (s *projectQueries) requireProject() error {
+func (s *projectQueries[T]) requireProject() error {
 	if s.projectID == "" {
 		return ErrProjectRequired
 	}
@@ -264,12 +268,46 @@ func (s *Store) assertForeignKeys() error {
 }
 
 func (s *Store) Close() error {
-	return s.conn.Close()
+	return s.db.Close()
+}
+
+// Snapshot reads the revision and file metadata from the same SQLite snapshot.
+func (s *Store) Snapshot() (IndexSnapshot, error) {
+	if err := s.requireProject(); err != nil {
+		return IndexSnapshot{}, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return IndexSnapshot{}, err
+	}
+	defer tx.Rollback()
+	q := projectQueries[*sql.Tx]{db: tx, projectID: s.projectID}
+	revision, err := q.indexRevision()
+	if err != nil {
+		return IndexSnapshot{}, err
+	}
+	files, err := q.AllFiles()
+	if err != nil {
+		return IndexSnapshot{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return IndexSnapshot{}, err
+	}
+	return IndexSnapshot{Revision: revision, Files: files}, nil
+}
+
+func (s *projectQueries[T]) indexRevision() (string, error) {
+	var revision string
+	err := s.db.QueryRow("SELECT index_revision FROM projects WHERE id = ?", s.projectID).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrProjectNotEnrolled
+	}
+	return revision, err
 }
 
 // ApplyIndex publishes one complete scan, or leaves the previous index intact.
 // The expected snapshot prevents an older concurrent scan overwriting newer data.
-func (s *Store) ApplyIndex(expected []FileRow, updates []FileUpdate, removed []string) error {
+func (s *Store) ApplyIndex(expected IndexSnapshot, updates []FileUpdate, removed []string) error {
 	if err := s.requireProject(); err != nil {
 		return err
 	}
@@ -285,24 +323,17 @@ func (s *Store) ApplyIndex(expected []FileRow, updates []FileUpdate, removed []s
 		}
 	}
 
-	tx, err := s.conn.Begin()
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	w := &indexWriter{projectQueries: projectQueries{db: tx, projectID: s.projectID}}
-	var enrolled int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM projects WHERE id = ?", s.projectID).Scan(&enrolled); err != nil {
-		return err
-	}
-	if enrolled != 1 {
-		return ErrProjectNotEnrolled
-	}
-	actual, err := w.AllFiles()
+	w := &indexWriter{projectQueries: projectQueries[*sql.Tx]{db: tx, projectID: s.projectID}}
+	actual, err := w.indexRevision()
 	if err != nil {
 		return err
 	}
-	if !slices.Equal(expected, actual) {
+	if expected.Revision != actual {
 		return ErrIndexChanged
 	}
 
@@ -319,6 +350,9 @@ func (s *Store) ApplyIndex(expected []FileRow, updates []FileUpdate, removed []s
 	if len(updates) != 0 || len(removed) != 0 {
 		if err := w.resolveAllEdges(); err != nil {
 			return fmt.Errorf("resolve edges: %w", err)
+		}
+		if _, err := tx.Exec("UPDATE projects SET index_revision = lower(hex(randomblob(16))) WHERE id = ?", s.projectID); err != nil {
+			return fmt.Errorf("publish index revision: %w", err)
 		}
 	}
 	return tx.Commit()
@@ -350,9 +384,6 @@ func (s *indexWriter) buildEdges(fileID int64, refs []parsers.Ref) ([]EdgeInput,
 
 	var edges []EdgeInput
 	for _, ref := range refs {
-		if ref.ToName == "" || ref.Kind == "" {
-			continue
-		}
 		e := EdgeInput{
 			Kind:        ref.Kind,
 			ToName:      ref.ToName,
@@ -366,7 +397,7 @@ func (s *indexWriter) buildEdges(fileID int64, refs []parsers.Ref) ([]EdgeInput,
 			e.ToSymbolID = resolveLocal(ref.ToName)
 		case parsers.RefImports:
 		default:
-			continue
+			return nil, fmt.Errorf("unsupported reference kind %q", ref.Kind)
 		}
 		edges = append(edges, e)
 	}
@@ -394,7 +425,7 @@ func (s *indexWriter) replaceFile(update FileUpdate) error {
 	return s.insertEdges(edges)
 }
 
-func (s *projectQueries) GetFile(path string) (*FileRow, error) {
+func (s *projectQueries[T]) GetFile(path string) (*FileRow, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
@@ -451,7 +482,7 @@ func (s *indexWriter) deleteFile(path string) error {
 		return err
 	}
 	if f == nil {
-		return nil
+		return fmt.Errorf("prune %s: %w", path, ErrNotFound)
 	}
 	_, err = s.db.Exec(`DELETE FROM files WHERE id = ? AND project_id = ?`, f.ID, s.projectID)
 	return err
@@ -510,7 +541,7 @@ func (s *indexWriter) insertEdges(edges []EdgeInput) error {
 	return nil
 }
 
-func (s *projectQueries) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
+func (s *projectQueries[T]) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
 	rows, err := s.db.Query(
 		`SELECT id, file_id, name, kind, line_start, line_end,
 		        COALESCE(signature,''), COALESCE(docstring,''), COALESCE(parent_name,''),
@@ -654,7 +685,7 @@ func (s *indexWriter) resolveCallTarget(name, qualifier string, fromFileID int64
 	return 0, false, nil
 }
 
-func (s *projectQueries) Stats() (Stats, error) {
+func (s *projectQueries[T]) Stats() (Stats, error) {
 	if err := s.requireProject(); err != nil {
 		return Stats{}, err
 	}
@@ -753,7 +784,7 @@ func (s *projectQueries) Stats() (Stats, error) {
 	return st, nil
 }
 
-func (s *projectQueries) Hotspots(limit int) ([]Hotspot, error) {
+func (s *projectQueries[T]) Hotspots(limit int) ([]Hotspot, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
@@ -875,7 +906,7 @@ func (s *Store) FileContext(path string) (*FileContext, error) {
 	return fc, nil
 }
 
-func (s *projectQueries) AllFiles() ([]FileRow, error) {
+func (s *projectQueries[T]) AllFiles() ([]FileRow, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
@@ -896,7 +927,7 @@ func (s *projectQueries) AllFiles() ([]FileRow, error) {
 		}
 		out = append(out, f)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Store) querySymbols(query string, args ...any) ([]SymbolRow, error) {
