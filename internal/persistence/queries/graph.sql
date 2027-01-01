@@ -1,16 +1,16 @@
 -- name: LookupExact :many
-SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND lower(s.name) = lower(sqlc.arg(name))
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end, s.parent_identity, s.receiver, f.module FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND lower(s.name) = lower(sqlc.arg(name))
 ORDER BY s.kind, f.path, s.line_start LIMIT 20;
 
 -- name: LookupPrefix :many
-SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND lower(s.name) LIKE lower(sqlc.arg(name)) || '%'
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end, s.parent_identity, s.receiver, f.module FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND lower(s.name) LIKE lower(sqlc.arg(name)) || '%'
 ORDER BY s.kind, f.path, s.line_start LIMIT 20;
 
 -- name: SymbolByID :one
-SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND s.id = sqlc.arg(id);
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end, s.parent_identity, s.receiver, f.module FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND s.id = sqlc.arg(id);
 
 -- name: SymbolsInDirectory :many
-SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND (f.path = sqlc.arg(directory) OR f.path LIKE sqlc.arg(directory) || '/%')
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end, s.parent_identity, s.receiver, f.module FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND (f.path = sqlc.arg(directory) OR f.path LIKE sqlc.arg(directory) || '/%')
 ORDER BY f.path, s.line_start;
 
 -- name: Callers :many

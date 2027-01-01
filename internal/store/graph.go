@@ -122,7 +122,7 @@ func (s *Store) Path(fromName, toName string) ([]PathHop, error) {
 			nextID := c.SymbolID
 			if nextID == 0 {
 				// hop solo si nombre exacto único (sin prefix fallback de LookupSymbol)
-				uid, ok, err := s.uniqueCallTargetID(c.SymbolName)
+				uid, ok, err := s.uniqueCallTargetID(c.SymbolName, cur.sym.FileID)
 				if err != nil || !ok {
 					continue
 				}
@@ -151,11 +151,11 @@ func nameOfID(c EdgeLocus) string {
 }
 
 // uniqueCallTargetID returns the sole function|method|class with exact name in the project.
-func (s *Store) uniqueCallTargetID(name string) (int64, bool, error) {
+func (s *Store) uniqueCallTargetID(name string, fromFileID int64) (int64, bool, error) {
 	if name == "" {
 		return 0, false, nil
 	}
-	ids, err := s.queries().TargetsInProject(context.Background(), dbgen.TargetsInProjectParams{ProjectID: s.projectID, Name: name})
+	ids, err := s.queries().TargetsInProject(context.Background(), dbgen.TargetsInProjectParams{ProjectID: s.projectID, Name: name,SourceFileID:fromFileID})
 	return uniqueID(ids, err)
 }
 
@@ -170,7 +170,7 @@ func (s *Store) symbolByID(id int64) (*SymbolRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	row := symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language)
+	row := symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module)
 	return &row, nil
 }
 

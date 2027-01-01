@@ -663,3 +663,27 @@ func TestFailedIgnoreReadPreservesIndex(t *testing.T) {
 		t.Fatalf("failed scan pruned data: %v, %v", after, err)
 	}
 }
+
+func TestCanonicalIdentityPreservesHomonymsAndCallSites(t *testing.T) {
+	dir:=t.TempDir()
+	source:="class A:\n    def run(self):\n        first(); first()\nclass B:\n    def run(self):\n        second()\n"
+	if err:=os.WriteFile(filepath.Join(dir,"main.py"),[]byte(source),0o644);err!=nil{t.Fatal(err)}
+	dir=initProject(t,dir)
+	if _,err:=indexer.IndexPath(dir,false);err!=nil{t.Fatal(err)}
+	st:=openIndexed(t,dir)
+	defer st.Close()
+	rows,err:=st.LookupSymbol("run")
+	if err!=nil||len(rows)!=2{t.Fatalf("rows=%+v err=%v",rows,err)}
+	if rows[0].CanonicalID==""||rows[0].CanonicalID==rows[1].CanonicalID||rows[0].ParentIdentity==rows[1].ParentIdentity{t.Fatalf("identities=%+v",rows)}
+	for _,row:=range rows {
+		names,err:=st.CalleeNames(row.ID,10)
+		if err!=nil{t.Fatal(err)}
+		want:="first";if row.ParentName=="B"{want="second"}
+		if len(names)!=1||names[0]!=want{t.Fatalf("%s names=%v",row.ParentName,names)}
+	}
+	stats,err:=st.Stats()
+	if err!=nil||stats.CallsTotal!=3{t.Fatalf("stats=%+v err=%v",stats,err)}
+	if _,err:=indexer.IndexPath(dir,true);err!=nil{t.Fatal(err)}
+	again,err:=st.LookupSymbol("run")
+	if err!=nil||len(again)!=2||again[0].CanonicalID!=rows[0].CanonicalID||again[1].CanonicalID!=rows[1].CanonicalID{t.Fatalf("identity changed: %+v %v",again,err)}
+}

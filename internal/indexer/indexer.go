@@ -111,7 +111,7 @@ func scanProject(st store.IndexRepository, root string, force bool) (Result, err
 			return nil
 		}
 
-		parsed, err := coco.ParseAndValidate(c, data, path)
+		parsed, err := coco.ParseAndValidate(c, data, rel)
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", rel, err)
 		}

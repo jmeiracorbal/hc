@@ -16,7 +16,7 @@ import (
 func cmdCoco() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "coco",
-		Short: "Manage language cocos (wasm/v1 plugins)",
+		Short: "Manage language cocos (wasm/v2 plugins)",
 	}
 	cmd.AddCommand(cmdCocoInstall())
 	cmd.AddCommand(cmdCocoList())

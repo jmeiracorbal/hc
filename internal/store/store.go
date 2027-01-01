@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/jmeiracorbal/hc/internal/migrate"
-	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/contract"
 	"github.com/jmeiracorbal/hc/internal/persistence/dbgen"
 )
 
@@ -67,7 +67,7 @@ type FileUpdate struct {
 	Path     string
 	SHA256   string
 	Language string
-	Parsed   parsers.ParseResult
+	Parsed   contract.ParseResult
 }
 
 type indexWriter struct {
@@ -87,10 +87,14 @@ type FileRow struct {
 	Path      string
 	SHA256    string
 	Language  string
+	Module string
 	IndexedAt int64
 }
 
 type SymbolRow struct {
+	CanonicalID string
+	ColumnStart, ColumnEnd int
+	ParentIdentity, Receiver, Module string
 	ID         int64
 	FileID     int64
 	Name       string
@@ -105,6 +109,8 @@ type SymbolRow struct {
 }
 
 type EdgeInput struct {
+	ColumnStart, LineEnd, ColumnEnd int
+	Expression, TargetKind, Alias string
 	Kind         string
 	FromSymbolID sql.NullInt64
 	ToSymbolID   sql.NullInt64
@@ -307,10 +313,7 @@ func (s *Store) ApplyIndex(expected IndexSnapshot, updates []FileUpdate, removed
 		if update.Path == "" || update.SHA256 == "" || update.Language == "" {
 			return errors.New("file update requires path, hash and language")
 		}
-		if update.Parsed.Error != "" {
-			return fmt.Errorf("parse %s: %s", update.Path, update.Parsed.Error)
-		}
-		if err := parsers.ValidateParseResult(update.Parsed); err != nil {
+		if err := contract.ValidateParseResult(update.Parsed); err != nil {
 			return fmt.Errorf("validate %s: %w", update.Path, err)
 		}
 	}
@@ -350,54 +353,32 @@ func (s *Store) ApplyIndex(expected IndexSnapshot, updates []FileUpdate, removed
 	return tx.Commit()
 }
 
-func (s *indexWriter) buildEdges(fileID int64, refs []parsers.Ref) ([]EdgeInput, error) {
+func (s *indexWriter) buildEdges(fileID int64, refs []contract.Ref) ([]EdgeInput, error) {
+	file, err := s.queries().FileByID(context.Background(), dbgen.FileByIDParams{ProjectID:s.projectID, ID:fileID})
+	if err != nil {return nil,err}
 	syms, err := s.SymbolsByFile(fileID)
-	if err != nil {
-		return nil, err
+	if err != nil {return nil,err}
+	byIdentity := map[string]int64{}
+	for _, sym := range syms {byIdentity[sym.CanonicalID]=sym.ID}
+	resolve := func(local string) (sql.NullInt64,error) {
+		if local=="" {return sql.NullInt64{},nil}
+		id,ok:=byIdentity[contract.Identity(s.projectID,file.Language.String,file.Module,file.Path,local)]
+		if !ok {return sql.NullInt64{},fmt.Errorf("unknown declaration %q",local)}
+		return sql.NullInt64{Int64:id,Valid:true},nil
 	}
-	byName := map[string][]SymbolRow{}
-	for _, sym := range syms {
-		if sym.Kind == "import" {
-			continue
-		}
-		byName[sym.Name] = append(byName[sym.Name], sym)
-	}
-
-	resolveLocal := func(name string) sql.NullInt64 {
-		if name == "" {
-			return sql.NullInt64{}
-		}
-		cands := byName[name]
-		if len(cands) == 1 {
-			return sql.NullInt64{Int64: cands[0].ID, Valid: true}
-		}
-		return sql.NullInt64{}
-	}
-
 	var edges []EdgeInput
-	for _, ref := range refs {
-		e := EdgeInput{
-			Kind:        ref.Kind,
-			ToName:      ref.ToName,
-			ToQualifier: ref.ToQualifier,
-			FromFileID:  fileID,
-			Line:        ref.Line,
-		}
-		switch ref.Kind {
-		case parsers.RefCalls, parsers.RefContains:
-			e.FromSymbolID = resolveLocal(ref.FromName)
-			e.ToSymbolID = resolveLocal(ref.ToName)
-		case parsers.RefImports:
-		default:
-			return nil, fmt.Errorf("unsupported reference kind %q", ref.Kind)
-		}
-		edges = append(edges, e)
+	for _, ref:=range refs {
+		from,err:=resolve(ref.FromID);if err!=nil{return nil,err}
+		to,err:=resolve(ref.TargetID);if err!=nil{return nil,err}
+		edges=append(edges,EdgeInput{Kind:ref.Kind,FromSymbolID:from,ToSymbolID:to,ToName:ref.ToName,
+			ToQualifier:ref.ToQualifier,FromFileID:fileID,Line:ref.LineStart,ColumnStart:ref.ColumnStart,
+			LineEnd:ref.LineEnd,ColumnEnd:ref.ColumnEnd,Expression:ref.Expression,TargetKind:ref.TargetKind,Alias:ref.Alias})
 	}
-	return edges, nil
+	return edges,nil
 }
 
 func (s *indexWriter) replaceFile(update FileUpdate) error {
-	fileID, err := s.upsertFile(update.Path, update.SHA256, update.Language)
+	fileID, err := s.upsertFile(update.Path, update.SHA256, update.Language, update.Parsed.Module)
 	if err != nil {
 		return err
 	}
@@ -433,16 +414,16 @@ func (s *projectQueries[T]) GetFile(path string) (*FileRow, error) {
 }
 
 func fileRow(f dbgen.File) FileRow {
-	return FileRow{ID: f.ID, Path: f.Path, SHA256: f.SHA256, Language: f.Language.String, IndexedAt: f.IndexedAt}
+	return FileRow{ID: f.ID, Path: f.Path, SHA256: f.SHA256, Language: f.Language.String, Module: f.Module, IndexedAt: f.IndexedAt}
 }
 
-func (s *indexWriter) upsertFile(path, sha256, language string) (int64, error) {
+func (s *indexWriter) upsertFile(path, sha256, language, module string) (int64, error) {
 	if err := s.requireProject(); err != nil {
 		return 0, err
 	}
 	return s.queries().UpsertFile(context.Background(), dbgen.UpsertFileParams{
 		ProjectID: s.projectID, Path: path, SHA256: sha256,
-		Language: nullableText(language), IndexedAt: time.Now().Unix(),
+		Language: nullableText(language), IndexedAt: time.Now().Unix(), Module: module,
 	})
 }
 
@@ -465,15 +446,27 @@ func (s *indexWriter) deleteFile(path string) error {
 	return nil
 }
 
-func (s *indexWriter) insertSymbols(fileID int64, symbols []parsers.Symbol) error {
-	q := s.queries()
-	for _, sym := range symbols {
-		if err := q.InsertSymbol(context.Background(), dbgen.InsertSymbolParams{
-			FileID: fileID, Name: sym.Name, Kind: sym.Kind, LineStart: int64(sym.LineStart), LineEnd: int64(sym.LineEnd),
-			Signature: nullableText(sym.Signature), Docstring: nullableText(sym.Docstring), ParentName: nullableText(sym.ParentName),
-		}); err != nil {
-			return err
+func (s *indexWriter) insertSymbols(fileID int64, symbols []contract.Symbol) error {
+	q:=s.queries()
+	ctx:=context.Background()
+	file,err:=q.FileByID(ctx,dbgen.FileByIDParams{ProjectID:s.projectID,ID:fileID})
+	if err!=nil{return err}
+	byID:=map[string]contract.Symbol{}
+	for _,sym:=range symbols{byID[sym.LocalID()]=sym}
+	identity:=func(local string)string{return contract.Identity(s.projectID,file.Language.String,file.Module,file.Path,local)}
+	for _,sym:=range symbols {
+		parent, parentIdentity:=sym.Receiver,""
+		if sym.ParentID!="" {
+			p,ok:=byID[sym.ParentID];if !ok{return fmt.Errorf("unknown lexical parent %q",sym.ParentID)}
+			parent=p.Name
+			parentIdentity=identity(sym.ParentID)
 		}
+		if err:=q.InsertSymbol(ctx,dbgen.InsertSymbolParams{
+			FileID:fileID,Name:sym.Name,Kind:sym.Kind,LineStart:int64(sym.LineStart),LineEnd:int64(sym.LineEnd),
+			ColumnStart:int64(sym.ColumnStart),ColumnEnd:int64(sym.ColumnEnd),CanonicalID:identity(sym.LocalID()),
+			Signature:nullableText(sym.Signature),Docstring:nullableText(sym.Docstring),ParentName:nullableText(parent),
+			ParentIdentity:nullableText(parentIdentity),Receiver:nullableText(sym.Receiver),
+		});err!=nil{return err}
 	}
 	return nil
 }
@@ -487,6 +480,7 @@ func (s *indexWriter) insertEdges(edges []EdgeInput) error {
 		if err := q.InsertEdge(context.Background(), dbgen.InsertEdgeParams{
 			Kind: e.Kind, FromSymbolID: e.FromSymbolID, ToSymbolID: e.ToSymbolID, ToName: e.ToName,
 			ToQualifier: nullableText(e.ToQualifier), FromFileID: e.FromFileID, Line: int64(e.Line),
+			ColumnStart:int64(e.ColumnStart),LineEnd:int64(e.LineEnd),ColumnEnd:int64(e.ColumnEnd),Expression:e.Expression,TargetKind:e.TargetKind,Alias:nullableText(e.Alias),
 		}); err != nil {
 			return err
 		}
@@ -501,13 +495,13 @@ func (s *projectQueries[T]) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
 	}
 	var out []SymbolRow
 	for _, r := range rows {
-		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, "", sql.NullString{}))
+		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, "", sql.NullString{},r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,""))
 	}
 	return out, nil
 }
 
-func symbolRow(id, fileID int64, name, kind string, lineStart, lineEnd int64, signature, docstring, parentName sql.NullString, path string, language sql.NullString) SymbolRow {
-	return SymbolRow{ID: id, FileID: fileID, Name: name, Kind: kind, LineStart: int(lineStart), LineEnd: int(lineEnd),
+func symbolRow(id, fileID int64, name, kind string, lineStart, lineEnd int64, signature, docstring, parentName sql.NullString, path string, language sql.NullString, canonicalID string, columnStart,columnEnd int64,parentIdentity,receiver sql.NullString,module string) SymbolRow {
+	return SymbolRow{CanonicalID:canonicalID,ColumnStart:int(columnStart),ColumnEnd:int(columnEnd),ParentIdentity:parentIdentity.String,Receiver:receiver.String,Module:module,ID: id, FileID: fileID, Name: name, Kind: kind, LineStart: int(lineStart), LineEnd: int(lineEnd),
 		Signature: signature.String, Docstring: docstring.String, ParentName: parentName.String, Path: path, Language: language.String}
 }
 
@@ -555,7 +549,7 @@ func (s *indexWriter) resolveCallTarget(name, qualifier string, fromFileID int64
 			return uniqueID(ids, err)
 		}
 		ids, err = q.QualifiedTargetsInProject(ctx, dbgen.QualifiedTargetsInProjectParams{
-			ProjectID: s.projectID, Name: name, Qualifier: nullableText(qualifier),
+			ProjectID: s.projectID, Name: name, Qualifier: nullableText(qualifier),SourceFileID:fromFileID,
 		})
 		return uniqueID(ids, err)
 	}
@@ -563,7 +557,7 @@ func (s *indexWriter) resolveCallTarget(name, qualifier string, fromFileID int64
 	if err != nil || len(ids) == 1 {
 		return uniqueID(ids, err)
 	}
-	ids, err = q.TargetsInProject(ctx, dbgen.TargetsInProjectParams{ProjectID: s.projectID, Name: name})
+	ids, err = q.TargetsInProject(ctx, dbgen.TargetsInProjectParams{ProjectID: s.projectID, Name: name,SourceFileID:fromFileID})
 	return uniqueID(ids, err)
 }
 
@@ -662,7 +656,7 @@ func (s *Store) LookupSymbol(name string) ([]SymbolRow, error) {
 	}
 	var out []SymbolRow
 	for _, r := range exact {
-		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language))
+		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module))
 	}
 	if len(out) > 0 {
 		return out, nil
@@ -672,7 +666,7 @@ func (s *Store) LookupSymbol(name string) ([]SymbolRow, error) {
 		return nil, err
 	}
 	for _, r := range prefix {
-		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language))
+		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module))
 	}
 	return out, nil
 }
@@ -697,7 +691,7 @@ func (s *Store) FTSSearch(query string, limit int) ([]SymbolRow, error) {
 	for rows.Next() {
 		var r SymbolRow
 		if err := rows.Scan(&r.ID, &r.FileID, &r.Name, &r.Kind, &r.LineStart, &r.LineEnd,
-			&r.Signature, &r.Docstring, &r.ParentName, &r.Path, &r.Language); err != nil {
+			&r.Signature, &r.Docstring, &r.ParentName, &r.Path, &r.Language,&r.CanonicalID,&r.ColumnStart,&r.ColumnEnd,&r.ParentIdentity,&r.Receiver,&r.Module); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

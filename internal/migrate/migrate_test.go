@@ -55,8 +55,8 @@ func TestApplyPending_V4ToCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 3 || applied[0] != 5 || applied[1] != 6 || applied[2] != 7 {
-		t.Fatalf("applied=%v want [5 6 7]", applied)
+	if len(applied) != 4 || applied[0] != 5 || applied[1] != 6 || applied[2] != 7 || applied[3] != 8 {
+		t.Fatalf("applied=%v want [5 6 7 8]", applied)
 	}
 	if !hasToQualifier(t, db) {
 		t.Fatal("expected to_qualifier after migrate")
@@ -184,7 +184,7 @@ func TestApplyPendingV6InvalidatesOnlyDerivedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, err := migrate.ApplyPending(db)
-	if err != nil || len(applied) != 1 || applied[0] != 7 {
+	if err != nil || len(applied) != 2 || applied[0] != 7 || applied[1] != 8 {
 		t.Fatalf("applied=%v err=%v", applied, err)
 	}
 	for _, check := range []struct {

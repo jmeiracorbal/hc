@@ -1,7 +1,9 @@
 package wasmhost
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,10 +13,8 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 
-	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/contract"
 )
-
-const ABIVersion = 1
 
 // Module is a loaded wasm coco with a cached instance.
 type Module struct {
@@ -30,7 +30,7 @@ type Module struct {
 	code wazero.CompiledModule
 }
 
-// Load compiles and instantiates a wasm/v1 coco module.
+// Load compiles and instantiates a wasm/v2 coco module.
 func Load(ctx context.Context, id, language string, exts []string, priority int, wasmPath string) (*Module, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("context is required")
@@ -86,8 +86,9 @@ func Probe(ctx context.Context, wasmPath, fixturePath string, fixtureSource []by
 		return err
 	}
 	defer m.Close(ctx)
-	_, err = m.Parse(fixtureSource, fixturePath)
-	return err
+	result, err := m.Parse(fixtureSource, fixturePath)
+	if err != nil { return err }
+	return contract.ValidateSource(result, fixtureSource)
 }
 
 func (m *Module) ID() string           { return m.id }
@@ -109,61 +110,64 @@ func (m *Module) checkABI() error {
 	if err != nil {
 		return err
 	}
-	if len(res) != 1 || int32(res[0]) != ABIVersion {
-		return fmt.Errorf("coco_abi_version: want %d", ABIVersion)
+	if len(res) != 1 || int32(res[0]) != contract.Version {
+		return fmt.Errorf("coco_abi_version: want %d", contract.Version)
 	}
 	return nil
 }
 
 // Parse invokes coco_parse and unmarshals JSON ParseResult.
-func (m *Module) Parse(source []byte, path string) (parsers.ParseResult, error) {
+func (m *Module) Parse(source []byte, path string) (contract.ParseResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	pathBytes := []byte(path)
 	pathPtr, err := m.alloc(uint32(len(pathBytes)))
 	if err != nil {
-		return parsers.ParseResult{}, err
+		return contract.ParseResult{}, err
 	}
 	defer m.free(pathPtr, uint32(len(pathBytes)))
 	if !m.mod.Memory().Write(pathPtr, pathBytes) {
-		return parsers.ParseResult{}, fmt.Errorf("write path")
+		return contract.ParseResult{}, fmt.Errorf("write path")
 	}
 
 	srcPtr, err := m.alloc(uint32(len(source)))
 	if err != nil {
-		return parsers.ParseResult{}, err
+		return contract.ParseResult{}, err
 	}
 	defer m.free(srcPtr, uint32(len(source)))
 	if len(source) > 0 && !m.mod.Memory().Write(srcPtr, source) {
-		return parsers.ParseResult{}, fmt.Errorf("write source")
+		return contract.ParseResult{}, fmt.Errorf("write source")
 	}
 
 	parseFn := m.mod.ExportedFunction("coco_parse")
 	res, err := parseFn.Call(m.ctx, uint64(pathPtr), uint64(len(pathBytes)), uint64(srcPtr), uint64(len(source)))
 	if err != nil {
-		return parsers.ParseResult{}, fmt.Errorf("coco_parse: %w", err)
+		return contract.ParseResult{}, fmt.Errorf("coco_parse: %w", err)
 	}
 	if len(res) != 1 {
-		return parsers.ParseResult{}, fmt.Errorf("coco_parse: expected i64 return")
+		return contract.ParseResult{}, fmt.Errorf("coco_parse: expected i64 return")
 	}
 	packed := res[0]
 	outPtr := uint32(packed >> 32)
 	outLen := uint32(packed)
 	if outLen == 0 {
-		return parsers.ParseResult{}, fmt.Errorf("coco_parse: empty result")
+		return contract.ParseResult{}, fmt.Errorf("coco_parse: empty result")
 	}
 	raw, ok := m.mod.Memory().Read(outPtr, outLen)
 	if !ok {
-		return parsers.ParseResult{}, fmt.Errorf("coco_parse: cannot read result")
+		return contract.ParseResult{}, fmt.Errorf("coco_parse: cannot read result")
 	}
 	buf := append([]byte(nil), raw...)
 	defer m.free(outPtr, outLen)
 
-	var out parsers.ParseResult
-	if err := json.Unmarshal(buf, &out); err != nil {
-		return parsers.ParseResult{}, fmt.Errorf("coco_parse json: %w", err)
+	var out contract.ParseResult
+	decoder := json.NewDecoder(bytes.NewReader(buf))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&out); err != nil {
+		return contract.ParseResult{}, fmt.Errorf("coco_parse json: %w", err)
 	}
+	if err := decoder.Decode(new(any)); err != io.EOF { return contract.ParseResult{}, fmt.Errorf("coco_parse: trailing JSON") }
 	return out, nil
 }
 

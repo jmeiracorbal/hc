@@ -6,6 +6,7 @@ sql:
       - "internal/migrate/sql/005_base.sql"
       - "internal/migrate/sql/006_cocos.sql"
       - "internal/migrate/sql/007_revision.sql"
+      - "internal/migrate/sql/008_contract.sql"
     queries: "internal/persistence/queries"
     gen:
       go:

@@ -63,6 +63,7 @@ var Migrations = []Migration{
 		Name:    "atomic_index_publication",
 		Up:      upAtomicIndexPublication,
 	},
+	{Version: 8, Name: "canonical_parser_contract", Up: upCanonicalContract},
 }
 
 //go:embed sql/005_meta.sql
@@ -82,6 +83,9 @@ var revisionDDL string
 
 //go:embed sql/007_invalidate.sql
 var invalidateDDL string
+
+//go:embed sql/008_contract.sql
+var canonicalContractDDL string
 
 //go:embed sql/007_fts_insert.sql
 var ftsInsertDDL string
@@ -314,6 +318,14 @@ func upAtomicIndexPublication(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func upCanonicalContract(tx *sql.Tx) error {
+	if _, err := tx.Exec(invalidateDDL); err != nil {
+		return err
+	}
+	_, err := tx.Exec(canonicalContractDDL)
+	return err
 }
 
 type schemaReader interface {
