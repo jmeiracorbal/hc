@@ -3,6 +3,7 @@ package indexer_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -124,9 +125,6 @@ func TestIndexCreatesSymbols(t *testing.T) {
 	if result.Indexed != 1 {
 		t.Fatalf("indexed=%d want 1", result.Indexed)
 	}
-	if result.Errors != 0 {
-		t.Fatalf("errors=%d", result.Errors)
-	}
 
 	st := openIndexed(t, dir)
 	defer st.Close()
@@ -240,9 +238,6 @@ func TestCallGraphExplore(t *testing.T) {
 	if r.Indexed != 2 {
 		t.Fatalf("indexed=%d want 2", r.Indexed)
 	}
-	if r.Errors != 0 {
-		t.Fatalf("errors=%d", r.Errors)
-	}
 
 	st := openIndexed(t, dir)
 	defer st.Close()
@@ -332,7 +327,7 @@ func Run() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Indexed != 1 || r.Errors != 0 {
+	if r.Indexed != 1 {
 		t.Fatalf("result=%+v", r)
 	}
 	st := openIndexed(t, dir)
@@ -580,11 +575,91 @@ func TestSymlinkedDirIsNotAnError(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	r, err := indexer.IndexPath(dir, false)
+	if _, err := indexer.IndexPath(dir, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedScanPreservesIndexAndRetries(t *testing.T) {
+	dir := graphFixtureDir(t)
+	if _, err := indexer.IndexPath(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	st := openIndexed(t, dir)
+	defer st.Close()
+	before, err := st.AllFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Errors != 0 {
-		t.Fatalf("errors=%d, want 0", r.Errors)
+
+	// A valid change, a deletion and a failing parse must not publish partially.
+	if err := os.WriteFile(filepath.Join(dir, "src", "caller.py"), []byte("def replacement():\n    pass\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "src", "helper.py")); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(dir, "src", "z_broken.py")
+	if err := os.WriteFile(broken, []byte("def broken(\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := indexer.IndexPath(dir, false); err == nil {
+		t.Fatal("expected parse error")
+	}
+	after, err := st.AllFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(before, after) {
+		t.Fatalf("failed scan changed metadata: before=%v after=%v", before, after)
+	}
+	hits, err := st.FTSSearch("store_city", 20)
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("last valid FTS entries lost: %v, %v", hits, err)
+	}
+	ex, err := st.Explore("store_city")
+	if err != nil || ex == nil || ex.FanIn < 2 {
+		t.Fatalf("last valid graph lost: %v, %v", ex, err)
+	}
+
+	if err := os.WriteFile(broken, []byte("def repaired():\n    pass\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := indexer.IndexPath(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Indexed != 2 || result.Pruned != 1 {
+		t.Fatalf("retry result=%+v", result)
+	}
+	hits, err = st.FTSSearch("store_city", 20)
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("stale FTS entries after retry: %v, %v", hits, err)
+	}
+}
+
+func TestFailedIgnoreReadPreservesIndex(t *testing.T) {
+	dir := fixtureDir(t)
+	if _, err := indexer.IndexPath(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	st := openIndexed(t, dir)
+	defer st.Close()
+	before, err := st.AllFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "src", "sample.py")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".gitignore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := indexer.IndexPath(dir, false); err == nil {
+		t.Fatal("expected ignore read error")
+	}
+	after, err := st.AllFiles()
+	if err != nil || !slices.Equal(before, after) {
+		t.Fatalf("failed scan pruned data: %v, %v", after, err)
 	}
 }

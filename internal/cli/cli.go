@@ -84,8 +84,8 @@ func cmdIndex() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Done. Indexed: %d  Skipped (unchanged): %d  Pruned: %d  Errors: %d\n",
-				result.Indexed, result.Skipped, result.Pruned, result.Errors)
+			fmt.Printf("Done. Indexed: %d  Skipped (unchanged): %d  Pruned: %d\n",
+				result.Indexed, result.Skipped, result.Pruned)
 			return nil
 		},
 	}
@@ -118,8 +118,8 @@ func cmdUpdate() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Done. Re-indexed: %d  Unchanged: %d  Pruned: %d  Errors: %d\n",
-				result.Indexed, result.Skipped, result.Pruned, result.Errors)
+			fmt.Printf("Done. Re-indexed: %d  Unchanged: %d  Pruned: %d\n",
+				result.Indexed, result.Skipped, result.Pruned)
 			return nil
 		},
 	}

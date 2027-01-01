@@ -33,6 +33,17 @@ func openTestStore(t *testing.T) *Store {
 	return st
 }
 
+func openTestWriter(t *testing.T) *indexWriter {
+	t.Helper()
+	st := openTestStore(t)
+	tx, err := st.conn.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	return &indexWriter{projectQueries: projectQueries{db: tx, projectID: st.projectID}}
+}
+
 func TestOpen_ForeignKeysEnabled(t *testing.T) {
 	st := openTestStore(t)
 	var on int
@@ -45,8 +56,8 @@ func TestOpen_ForeignKeysEnabled(t *testing.T) {
 }
 
 func TestFK_RejectOrphanSymbol(t *testing.T) {
-	st := openTestStore(t)
-	err := st.InsertSymbols(999, []parsers.Symbol{{
+	st := openTestWriter(t)
+	err := st.insertSymbols(999, []parsers.Symbol{{
 		Name: "ghost", Kind: "function", LineStart: 1, LineEnd: 1,
 	}})
 	if err == nil {
@@ -55,8 +66,8 @@ func TestFK_RejectOrphanSymbol(t *testing.T) {
 }
 
 func TestFK_RejectOrphanEdge(t *testing.T) {
-	st := openTestStore(t)
-	err := st.InsertEdges([]EdgeInput{{
+	st := openTestWriter(t)
+	err := st.insertEdges([]EdgeInput{{
 		Kind:       EdgeCalls,
 		ToName:     "x",
 		FromFileID: 999,
@@ -68,12 +79,12 @@ func TestFK_RejectOrphanEdge(t *testing.T) {
 }
 
 func TestFK_DeleteFileCascades(t *testing.T) {
-	st := openTestStore(t)
-	fileID, err := st.UpsertFile("a.py", "sha-a", "python")
+	st := openTestWriter(t)
+	fileID, err := st.upsertFile("a.py", "sha-a", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileID, []parsers.Symbol{
+	if err := st.insertSymbols(fileID, []parsers.Symbol{
 		{Name: "foo", Kind: "function", LineStart: 1, LineEnd: 2},
 	}); err != nil {
 		t.Fatal(err)
@@ -82,7 +93,7 @@ func TestFK_DeleteFileCascades(t *testing.T) {
 	if err != nil || len(syms) != 1 {
 		t.Fatalf("syms=%v err=%v", syms, err)
 	}
-	if err := st.InsertEdges([]EdgeInput{{
+	if err := st.insertEdges([]EdgeInput{{
 		Kind:         EdgeCalls,
 		FromSymbolID: sql.NullInt64{Int64: syms[0].ID, Valid: true},
 		ToName:       "bar",
@@ -92,7 +103,7 @@ func TestFK_DeleteFileCascades(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.DeleteFile("a.py"); err != nil {
+	if err := st.deleteFile("a.py"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -107,28 +118,28 @@ func TestFK_DeleteFileCascades(t *testing.T) {
 }
 
 func TestFK_DeleteCalleeSetsNull(t *testing.T) {
-	st := openTestStore(t)
-	callerFile, err := st.UpsertFile("caller.py", "sha-c", "python")
+	st := openTestWriter(t)
+	callerFile, err := st.upsertFile("caller.py", "sha-c", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	calleeFile, err := st.UpsertFile("callee.py", "sha-t", "python")
+	calleeFile, err := st.upsertFile("callee.py", "sha-t", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(callerFile, []parsers.Symbol{
+	if err := st.insertSymbols(callerFile, []parsers.Symbol{
 		{Name: "caller", Kind: "function", LineStart: 1, LineEnd: 3},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(calleeFile, []parsers.Symbol{
+	if err := st.insertSymbols(calleeFile, []parsers.Symbol{
 		{Name: "target", Kind: "function", LineStart: 1, LineEnd: 2},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	callers, _ := st.SymbolsByFile(callerFile)
 	callees, _ := st.SymbolsByFile(calleeFile)
-	if err := st.InsertEdges([]EdgeInput{{
+	if err := st.insertEdges([]EdgeInput{{
 		Kind:         EdgeCalls,
 		FromSymbolID: sql.NullInt64{Int64: callers[0].ID, Valid: true},
 		ToSymbolID:   sql.NullInt64{Int64: callees[0].ID, Valid: true},
@@ -139,7 +150,7 @@ func TestFK_DeleteCalleeSetsNull(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.DeleteFileSymbols(calleeFile); err != nil {
+	if err := st.deleteFileSymbols(calleeFile); err != nil {
 		t.Fatal(err)
 	}
 
@@ -159,12 +170,12 @@ func TestFK_DeleteCalleeSetsNull(t *testing.T) {
 }
 
 func TestFK_DeleteSymbolCleansFTS(t *testing.T) {
-	st := openTestStore(t)
-	fileID, err := st.UpsertFile("b.py", "sha-b", "python")
+	st := openTestWriter(t)
+	fileID, err := st.upsertFile("b.py", "sha-b", "python")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.InsertSymbols(fileID, []parsers.Symbol{
+	if err := st.insertSymbols(fileID, []parsers.Symbol{
 		{Name: "keepme", Kind: "function", LineStart: 1, LineEnd: 1},
 	}); err != nil {
 		t.Fatal(err)
@@ -175,7 +186,7 @@ func TestFK_DeleteSymbolCleansFTS(t *testing.T) {
 		t.Fatalf("fts before=%d want 1", ftsBefore)
 	}
 
-	if err := st.DeleteFileSymbols(fileID); err != nil {
+	if err := st.deleteFileSymbols(fileID); err != nil {
 		t.Fatal(err)
 	}
 	var ftsAfter int
@@ -227,16 +238,15 @@ func TestTwoProjectIsolation(t *testing.T) {
 	}
 	defer s2.Close()
 
-	if _, err := s1.UpsertFile("a.py", "sha-1", "python"); err != nil {
+	if err := s1.ApplyIndex(nil, []FileUpdate{{Path: "a.py", SHA256: "sha-1", Language: "python"}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	f2, err := s2.UpsertFile("b.py", "sha-2", "python")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s2.InsertSymbols(f2, []parsers.Symbol{
-		{Name: "only_p2", Kind: "function", LineStart: 1, LineEnd: 1},
-	}); err != nil {
+	if err := s2.ApplyIndex(nil, []FileUpdate{{
+		Path: "b.py", SHA256: "sha-2", Language: "python",
+		Parsed: parsers.ParseResult{Symbols: []parsers.Symbol{
+			{Name: "only_p2", Kind: "function", LineStart: 1, LineEnd: 1},
+		}},
+	}}, nil); err != nil {
 		t.Fatal(err)
 	}
 

@@ -3,11 +3,9 @@ package indexer
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +14,6 @@ import (
 
 	"github.com/jmeiracorbal/hc/internal/coco"
 	"github.com/jmeiracorbal/hc/internal/config"
-	"github.com/jmeiracorbal/hc/internal/parsers"
 	"github.com/jmeiracorbal/hc/internal/store"
 )
 
@@ -25,7 +22,6 @@ const binaryCheckBytes = 512
 type Result struct {
 	Indexed int
 	Skipped int
-	Errors  int
 	Pruned  int
 }
 
@@ -52,156 +48,95 @@ func IndexPath(start string, force bool) (Result, error) {
 		return Result{}, err
 	}
 
-	gi := loadGitignore(root)
+	gi, err := loadGitignore(root)
+	if err != nil {
+		return Result{}, err
+	}
+	expected, err := st.AllFiles()
+	if err != nil {
+		return Result{}, err
+	}
+	previous := make(map[string]store.FileRow, len(expected))
+	for _, f := range expected {
+		previous[f.Path] = f
+	}
+
 	var result Result
 	seen := map[string]struct{}{}
-
+	var updates []store.FileUpdate
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			log.Printf("walk error %s: %v", path, walkErr)
-			result.Errors++
-			return nil
+			return fmt.Errorf("walk %s: %w", path, walkErr)
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
-			return nil
+			return err
 		}
 		rel = filepath.ToSlash(rel)
 
 		if d.IsDir() {
-			name := d.Name()
 			if rel != "." {
-				if _, skip := config.AlwaysIgnore[name]; skip {
-					return filepath.SkipDir
-				}
-				if strings.HasPrefix(name, ".") {
+				if _, skip := config.AlwaysIgnore[d.Name()]; skip || strings.HasPrefix(d.Name(), ".") {
 					return filepath.SkipDir
 				}
 			}
 			return nil
 		}
-
-		// symlinks (WalkDir does not follow them), sockets, devices
-		if !d.Type().IsRegular() {
-			return nil
-		}
-
-		if shouldSkipFile(rel, gi) {
-			return nil
-		}
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			log.Printf("cannot read %s: %v", path, err)
-			result.Errors++
-			return nil
-		}
-		if isBinary(data) {
+		if !d.Type().IsRegular() || shouldSkipFile(rel, gi) {
 			return nil
 		}
 
 		c, err := resolver.Resolve(path, pins)
 		if err != nil {
-			log.Printf("coco resolve %s: %v", path, err)
-			result.Errors++
-			return nil
+			return fmt.Errorf("resolve coco %s: %w", rel, err)
 		}
 		if c == nil {
 			return nil
 		}
-		lang := c.Language()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", rel, err)
+		}
+		if isBinary(data) {
+			return nil
+		}
 
 		seen[rel] = struct{}{}
 		sha := sha256Hex(data)
-		existing, err := st.GetFile(rel)
-		if err != nil {
-			result.Errors++
-			return nil
-		}
-		if !force && existing != nil && existing.SHA256 == sha {
+		if old, ok := previous[rel]; !force && ok && old.SHA256 == sha && old.Language == c.Language() {
 			result.Skipped++
 			return nil
 		}
 
-		fileID, err := st.UpsertFile(rel, sha, lang)
-		if err != nil {
-			result.Errors++
-			return nil
-		}
-		if err := st.DeleteFileEdges(fileID); err != nil {
-			result.Errors++
-			return nil
-		}
-		if err := st.DeleteFileSymbols(fileID); err != nil {
-			result.Errors++
-			return nil
-		}
 		parsed, err := coco.ParseAndValidate(c, data, path)
 		if err != nil {
-			log.Printf("coco parse %s: %v", path, err)
-			result.Errors++
-			return nil
+			return fmt.Errorf("parse %s: %w", rel, err)
 		}
-		if err := st.InsertSymbols(fileID, parsed.Symbols); err != nil {
-			result.Errors++
-			return nil
-		}
-		edges, err := buildEdges(st, fileID, parsed.Refs)
-		if err != nil {
-			result.Errors++
-			return nil
-		}
-		if err := st.InsertEdges(edges); err != nil {
-			result.Errors++
-			return nil
-		}
-		result.Indexed++
+		updates = append(updates, store.FileUpdate{
+			Path: rel, SHA256: sha, Language: c.Language(), Parsed: parsed,
+		})
 		return nil
 	})
 	if err != nil {
-		return result, err
+		return Result{}, err
 	}
 
-	all, err := st.AllFiles()
-	if err != nil {
-		return result, err
-	}
-	for _, f := range all {
+	var removed []string
+	for _, f := range expected {
 		if _, ok := seen[f.Path]; !ok {
-			if err := st.DeleteFile(f.Path); err != nil {
-				result.Errors++
-				continue
-			}
-			result.Pruned++
+			removed = append(removed, f.Path)
 		}
 	}
 
-	if err := st.ResolveAllEdges(); err != nil {
-		return result, fmt.Errorf("resolve edges: %w", err)
+	if err := st.ApplyIndex(expected, updates, removed); err != nil {
+		return Result{}, err
 	}
+	result.Indexed = len(updates)
+	result.Pruned = len(removed)
 	return result, nil
 }
 
 func openStore(id, dbPath string) (*store.Store, error) {
-	if _, err := os.Stat(dbPath); err != nil {
-		if os.IsNotExist(err) {
-			path, err := config.EnsureSharedIndex()
-			if err != nil {
-				return nil, err
-			}
-			dbPath = path
-		} else {
-			return nil, err
-		}
-	}
-	return store.OpenForProject(dbPath, id)
-}
-
-func RequireStore(start string) (*store.Store, error) {
-	_, id, dbPath, err := config.ResolveProject(start)
-	if err != nil {
-		return nil, err
-	}
 	if _, err := os.Stat(dbPath); err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("shared index not found at %s. Run: hc setup", dbPath)
@@ -211,66 +146,24 @@ func RequireStore(start string) (*store.Store, error) {
 	return store.OpenForProject(dbPath, id)
 }
 
-func buildEdges(st *store.Store, fileID int64, refs []parsers.Ref) ([]store.EdgeInput, error) {
-	syms, err := st.SymbolsByFile(fileID)
+func RequireStore(start string) (*store.Store, error) {
+	_, id, dbPath, err := config.ResolveProject(start)
 	if err != nil {
 		return nil, err
 	}
-	byName := map[string][]store.SymbolRow{}
-	for _, sym := range syms {
-		if sym.Kind == "import" {
-			continue
-		}
-		byName[sym.Name] = append(byName[sym.Name], sym)
-	}
-
-	resolveLocal := func(name string) sql.NullInt64 {
-		if name == "" {
-			return sql.NullInt64{}
-		}
-		cands := byName[name]
-		if len(cands) == 1 {
-			return sql.NullInt64{Int64: cands[0].ID, Valid: true}
-		}
-		return sql.NullInt64{}
-	}
-
-	var edges []store.EdgeInput
-	for _, ref := range refs {
-		if ref.ToName == "" || ref.Kind == "" {
-			continue
-		}
-		e := store.EdgeInput{
-			Kind:        ref.Kind,
-			ToName:      ref.ToName,
-			ToQualifier: ref.ToQualifier,
-			FromFileID:  fileID,
-			Line:        ref.Line,
-		}
-		switch ref.Kind {
-		case parsers.RefCalls, parsers.RefContains:
-			e.FromSymbolID = resolveLocal(ref.FromName)
-			e.ToSymbolID = resolveLocal(ref.ToName)
-		case parsers.RefImports:
-		default:
-			continue
-		}
-		edges = append(edges, e)
-	}
-	return edges, nil
+	return openStore(id, dbPath)
 }
 
-func loadGitignore(root string) *ignore.GitIgnore {
+func loadGitignore(root string) (*ignore.GitIgnore, error) {
 	giPath := filepath.Join(root, ".gitignore")
-	if _, err := os.Stat(giPath); err != nil {
-		return nil
-	}
 	gi, err := ignore.CompileIgnoreFile(giPath)
-	if err != nil {
-		log.Printf("gitignore: %v", err)
-		return nil
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
-	return gi
+	if err != nil {
+		return nil, fmt.Errorf("gitignore: %w", err)
+	}
+	return gi, nil
 }
 
 func shouldSkipFile(rel string, gi *ignore.GitIgnore) bool {

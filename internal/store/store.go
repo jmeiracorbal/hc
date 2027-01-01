@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -27,10 +28,36 @@ const (
 	EdgeImports  = "imports"
 )
 
-type Store struct {
-	db        *sql.DB
+// queryExecutor is implemented by both a database connection and a transaction.
+type queryExecutor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+type projectQueries struct {
+	db        queryExecutor
 	projectID string
 }
+
+type Store struct {
+	projectQueries
+	conn *sql.DB
+}
+
+// FileUpdate is a validated source snapshot to publish.
+type FileUpdate struct {
+	Path     string
+	SHA256   string
+	Language string
+	Parsed   parsers.ParseResult
+}
+
+type indexWriter struct {
+	projectQueries
+}
+
+var ErrIndexChanged = errors.New("project index changed during scan; retry the update")
 
 type FileRow struct {
 	ID        int64
@@ -133,7 +160,7 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db}
+	s := &Store{projectQueries: projectQueries{db: db}, conn: db}
 	if err := s.assertForeignKeys(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -192,7 +219,7 @@ func (s *Store) ProjectID() string {
 	return s.projectID
 }
 
-func (s *Store) requireProject() error {
+func (s *projectQueries) requireProject() error {
 	if s.projectID == "" {
 		return ErrProjectRequired
 	}
@@ -237,10 +264,137 @@ func (s *Store) assertForeignKeys() error {
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	return s.conn.Close()
 }
 
-func (s *Store) GetFile(path string) (*FileRow, error) {
+// ApplyIndex publishes one complete scan, or leaves the previous index intact.
+// The expected snapshot prevents an older concurrent scan overwriting newer data.
+func (s *Store) ApplyIndex(expected []FileRow, updates []FileUpdate, removed []string) error {
+	if err := s.requireProject(); err != nil {
+		return err
+	}
+	for _, update := range updates {
+		if update.Path == "" || update.SHA256 == "" || update.Language == "" {
+			return errors.New("file update requires path, hash and language")
+		}
+		if update.Parsed.Error != "" {
+			return fmt.Errorf("parse %s: %s", update.Path, update.Parsed.Error)
+		}
+		if err := parsers.ValidateParseResult(update.Parsed); err != nil {
+			return fmt.Errorf("validate %s: %w", update.Path, err)
+		}
+	}
+
+	tx, err := s.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	w := &indexWriter{projectQueries: projectQueries{db: tx, projectID: s.projectID}}
+	var enrolled int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM projects WHERE id = ?", s.projectID).Scan(&enrolled); err != nil {
+		return err
+	}
+	if enrolled != 1 {
+		return ErrProjectNotEnrolled
+	}
+	actual, err := w.AllFiles()
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(expected, actual) {
+		return ErrIndexChanged
+	}
+
+	for _, update := range updates {
+		if err := w.replaceFile(update); err != nil {
+			return fmt.Errorf("replace %s: %w", update.Path, err)
+		}
+	}
+	for _, path := range removed {
+		if err := w.deleteFile(path); err != nil {
+			return fmt.Errorf("prune %s: %w", path, err)
+		}
+	}
+	if len(updates) != 0 || len(removed) != 0 {
+		if err := w.resolveAllEdges(); err != nil {
+			return fmt.Errorf("resolve edges: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *indexWriter) buildEdges(fileID int64, refs []parsers.Ref) ([]EdgeInput, error) {
+	syms, err := s.SymbolsByFile(fileID)
+	if err != nil {
+		return nil, err
+	}
+	byName := map[string][]SymbolRow{}
+	for _, sym := range syms {
+		if sym.Kind == "import" {
+			continue
+		}
+		byName[sym.Name] = append(byName[sym.Name], sym)
+	}
+
+	resolveLocal := func(name string) sql.NullInt64 {
+		if name == "" {
+			return sql.NullInt64{}
+		}
+		cands := byName[name]
+		if len(cands) == 1 {
+			return sql.NullInt64{Int64: cands[0].ID, Valid: true}
+		}
+		return sql.NullInt64{}
+	}
+
+	var edges []EdgeInput
+	for _, ref := range refs {
+		if ref.ToName == "" || ref.Kind == "" {
+			continue
+		}
+		e := EdgeInput{
+			Kind:        ref.Kind,
+			ToName:      ref.ToName,
+			ToQualifier: ref.ToQualifier,
+			FromFileID:  fileID,
+			Line:        ref.Line,
+		}
+		switch ref.Kind {
+		case parsers.RefCalls, parsers.RefContains:
+			e.FromSymbolID = resolveLocal(ref.FromName)
+			e.ToSymbolID = resolveLocal(ref.ToName)
+		case parsers.RefImports:
+		default:
+			continue
+		}
+		edges = append(edges, e)
+	}
+	return edges, nil
+}
+
+func (s *indexWriter) replaceFile(update FileUpdate) error {
+	fileID, err := s.upsertFile(update.Path, update.SHA256, update.Language)
+	if err != nil {
+		return err
+	}
+	if err := s.deleteFileEdges(fileID); err != nil {
+		return err
+	}
+	if err := s.deleteFileSymbols(fileID); err != nil {
+		return err
+	}
+	if err := s.insertSymbols(fileID, update.Parsed.Symbols); err != nil {
+		return err
+	}
+	edges, err := s.buildEdges(fileID, update.Parsed.Refs)
+	if err != nil {
+		return err
+	}
+	return s.insertEdges(edges)
+}
+
+func (s *projectQueries) GetFile(path string) (*FileRow, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
@@ -259,7 +413,7 @@ func (s *Store) GetFile(path string) (*FileRow, error) {
 	return &f, nil
 }
 
-func (s *Store) UpsertFile(path, sha256, language string) (int64, error) {
+func (s *indexWriter) upsertFile(path, sha256, language string) (int64, error) {
 	if err := s.requireProject(); err != nil {
 		return 0, err
 	}
@@ -281,17 +435,17 @@ func (s *Store) UpsertFile(path, sha256, language string) (int64, error) {
 	return id, nil
 }
 
-func (s *Store) DeleteFileSymbols(fileID int64) error {
+func (s *indexWriter) deleteFileSymbols(fileID int64) error {
 	_, err := s.db.Exec(`DELETE FROM symbols WHERE file_id = ?`, fileID)
 	return err
 }
 
-func (s *Store) DeleteFileEdges(fileID int64) error {
+func (s *indexWriter) deleteFileEdges(fileID int64) error {
 	_, err := s.db.Exec(`DELETE FROM edges WHERE from_file_id = ?`, fileID)
 	return err
 }
 
-func (s *Store) DeleteFile(path string) error {
+func (s *indexWriter) deleteFile(path string) error {
 	f, err := s.GetFile(path)
 	if err != nil {
 		return err
@@ -303,7 +457,7 @@ func (s *Store) DeleteFile(path string) error {
 	return err
 }
 
-func (s *Store) InsertSymbols(fileID int64, symbols []parsers.Symbol) error {
+func (s *indexWriter) insertSymbols(fileID int64, symbols []parsers.Symbol) error {
 	for _, sym := range symbols {
 		res, err := s.db.Exec(
 			`INSERT INTO symbols
@@ -330,7 +484,7 @@ func (s *Store) InsertSymbols(fileID int64, symbols []parsers.Symbol) error {
 	return nil
 }
 
-func (s *Store) InsertEdges(edges []EdgeInput) error {
+func (s *indexWriter) insertEdges(edges []EdgeInput) error {
 	for _, e := range edges {
 		if e.ToName == "" {
 			return fmt.Errorf("edge to_name is required")
@@ -342,9 +496,10 @@ func (s *Store) InsertEdges(edges []EdgeInput) error {
 			return fmt.Errorf("edge from_file_id is required")
 		}
 		_, err := s.db.Exec(
-			`INSERT OR IGNORE INTO edges
+			`INSERT INTO edges
 			 (kind, from_symbol_id, to_symbol_id, to_name, to_qualifier, from_file_id, line)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(kind, from_symbol_id, to_name, from_file_id, line) DO NOTHING`,
 			e.Kind, nullInt64(e.FromSymbolID), nullInt64(e.ToSymbolID), e.ToName,
 			nullIfEmpty(e.ToQualifier), e.FromFileID, e.Line,
 		)
@@ -355,7 +510,7 @@ func (s *Store) InsertEdges(edges []EdgeInput) error {
 	return nil
 }
 
-func (s *Store) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
+func (s *projectQueries) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
 	rows, err := s.db.Query(
 		`SELECT id, file_id, name, kind, line_start, line_end,
 		        COALESCE(signature,''), COALESCE(docstring,''), COALESCE(parent_name,''),
@@ -381,10 +536,10 @@ func (s *Store) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
 	return out, rows.Err()
 }
 
-// ResolveAllEdges links call edges to symbols. Precision over recall:
+// resolveAllEdges links call edges to symbols. Precision over recall:
 // qualifier+name unique, else same-file unique name, else project-wide unique name.
 // Only kind=calls; contains/imports keep to_symbol_id from buildEdges.
-func (s *Store) ResolveAllEdges() error {
+func (s *indexWriter) resolveAllEdges() error {
 	if err := s.requireProject(); err != nil {
 		return err
 	}
@@ -441,7 +596,7 @@ func (s *Store) ResolveAllEdges() error {
 	return nil
 }
 
-func (s *Store) resolveCallTarget(name, qualifier string, fromFileID int64) (int64, bool, error) {
+func (s *indexWriter) resolveCallTarget(name, qualifier string, fromFileID int64) (int64, bool, error) {
 	const kinds = `s.kind IN ('function','method','class')`
 	var n int
 	var sid sql.NullInt64
@@ -499,7 +654,7 @@ func (s *Store) resolveCallTarget(name, qualifier string, fromFileID int64) (int
 	return 0, false, nil
 }
 
-func (s *Store) Stats() (Stats, error) {
+func (s *projectQueries) Stats() (Stats, error) {
 	if err := s.requireProject(); err != nil {
 		return Stats{}, err
 	}
@@ -598,7 +753,7 @@ func (s *Store) Stats() (Stats, error) {
 	return st, nil
 }
 
-func (s *Store) Hotspots(limit int) ([]Hotspot, error) {
+func (s *projectQueries) Hotspots(limit int) ([]Hotspot, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
@@ -720,7 +875,7 @@ func (s *Store) FileContext(path string) (*FileContext, error) {
 	return fc, nil
 }
 
-func (s *Store) AllFiles() ([]FileRow, error) {
+func (s *projectQueries) AllFiles() ([]FileRow, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}

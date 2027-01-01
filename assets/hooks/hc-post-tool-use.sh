@@ -15,7 +15,7 @@ esac
 for dir in "." ".." "../.." "../../.."; do
   if [ -f "$dir/.hc" ]; then
     PROJECT_ROOT=$(cd "$dir" && pwd -P)
-    hc update "$PROJECT_ROOT" 2>/dev/null || true
+    hc update "$PROJECT_ROOT" >&2 || exit 2
     exit 0
   fi
 done
