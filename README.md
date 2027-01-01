@@ -108,6 +108,7 @@ Registers the MCP server and hooks automatically. Requires `hc` in PATH; install
 ```bash
 git clone https://github.com/jmeiracorbal/hc
 cd hc
+go generate .
 CGO_ENABLED=1 go build -o ~/.local/bin/hc ./cmd/hc/
 hc setup
 ```
@@ -269,6 +270,7 @@ Flavors (e.g. `java` vs `java-springboot`) are separate coco ids with different 
 ```bash
 git clone https://github.com/jmeiracorbal/hc
 cd hc
+go generate .
 CGO_ENABLED=1 go build -o hc ./cmd/hc/
 ./hc --version
 ```

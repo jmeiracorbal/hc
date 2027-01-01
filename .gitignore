@@ -20,3 +20,6 @@
 .DS_Store
 .idea/
 .vscode/
+
+# Reproducible SQLC build output
+/internal/persistence/dbgen/

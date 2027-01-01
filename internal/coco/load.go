@@ -64,13 +64,13 @@ func LoadResolver(cache *Cache) (*Resolver, error) {
 	}
 	cocos := append([]Coco(nil), builtins...)
 
-	db, err := registry.Open()
+	repos, err := registry.Open()
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer repos.Close()
 
-	recs, err := registry.List(db)
+	recs, err := repos.List()
 	if err != nil {
 		return nil, err
 	}
@@ -96,10 +96,10 @@ func LoadResolver(cache *Cache) (*Resolver, error) {
 
 // ListInstalled returns registry records (may be empty).
 func ListInstalled() ([]registry.Record, error) {
-	db, err := registry.Open()
+	repos, err := registry.Open()
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
-	return registry.List(db)
+	defer repos.Close()
+	return repos.List()
 }

@@ -1,6 +1,9 @@
 package store
 
 import (
+	"context"
+	"crypto/rand"
+	_ "embed"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -9,8 +12,8 @@ import (
 
 	"github.com/jmeiracorbal/hc/internal/migrate"
 	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/internal/persistence/dbgen"
 
-	_ "modernc.org/sqlite"
 )
 
 var (
@@ -27,20 +30,37 @@ const (
 	EdgeImports  = "imports"
 )
 
-// queryExecutor is implemented by both a database connection and a transaction.
-type queryExecutor interface {
-	Exec(query string, args ...any) (sql.Result, error)
-	Query(query string, args ...any) (*sql.Rows, error)
-	QueryRow(query string, args ...any) *sql.Row
+// IndexRepository is the publishing contract used by the source indexer.
+type IndexRepository interface {
+	Snapshot() (IndexSnapshot, error)
+	ApplyIndex(IndexSnapshot, []FileUpdate, []string) error
 }
 
-type projectQueries[T queryExecutor] struct {
+// ProjectRepository owns enrollment and removal, independently of index writes.
+type ProjectRepository interface {
+	EnrollProject(id, root string) error
+	DeleteProject(id string) error
+	Close() error
+}
+
+type projectStore struct {
+	db *sql.DB
+}
+
+type projectQueries[T dbgen.DBTX] struct {
 	db        T
 	projectID string
 }
 
 type Store struct {
 	projectQueries[*sql.DB]
+}
+
+var _ IndexRepository = (*Store)(nil)
+var _ ProjectRepository = (*projectStore)(nil)
+
+func (s *projectQueries[T]) queries() *dbgen.Queries {
+	return dbgen.New(s.db)
 }
 
 // FileUpdate is a validated source snapshot to publish.
@@ -159,42 +179,20 @@ type FileContext struct {
 
 // Open opens the shared index (admin: no project scope).
 // Empty DB: applies baseline migrations. Non-empty with pending: ErrMigrationsPending.
-func Open(dbPath string) (*Store, error) {
-	db, err := migrate.OpenDB(dbPath)
+func Open(dbPath string) (ProjectRepository, error) {
+	db, err := openDB(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{projectQueries: projectQueries[*sql.DB]{db: db}}
-	if err := s.assertForeignKeys(); err != nil {
-		_ = db.Close()
-		return nil, err
+	return &projectStore{db: db}, nil
+}
+
+func openDB(dbPath string) (*sql.DB, error) {
+	db, err := migrate.OpenReady(dbPath)
+	if errors.Is(err, migrate.ErrSchemaTooOld) {
+		return nil, fmt.Errorf("%w: %v", ErrIncompatibleSchema, err)
 	}
-	empty, err := migrate.IsEmpty(db)
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if empty {
-		if _, err := migrate.ApplyPending(db); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-		return s, nil
-	}
-	if err := migrate.CheckReady(db); err != nil {
-		_ = db.Close()
-		if errors.Is(err, migrate.ErrMigrationsPending) {
-			return nil, fmt.Errorf("%w", err)
-		}
-		if errors.Is(err, migrate.ErrSchemaTooOld) {
-			return nil, fmt.Errorf("%w: %v", ErrIncompatibleSchema, err)
-		}
-		if errors.Is(err, migrate.ErrSchemaAhead) {
-			return nil, err
-		}
-		return nil, err
-	}
-	return s, nil
+	return db, err
 }
 
 // OpenForProject opens the shared index scoped to an enrolled project.
@@ -202,20 +200,15 @@ func OpenForProject(dbPath, projectID string) (*Store, error) {
 	if projectID == "" {
 		return nil, ErrProjectRequired
 	}
-	s, err := Open(dbPath)
+	db, err := openDB(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM projects WHERE id = ?`, projectID).Scan(&n); err != nil {
+	s := &Store{projectQueries: projectQueries[*sql.DB]{db: db, projectID: projectID}}
+	if _, err := s.indexRevision(); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
-	if n == 0 {
-		_ = s.Close()
-		return nil, ErrProjectNotEnrolled
-	}
-	s.projectID = projectID
 	return s, nil
 }
 
@@ -231,40 +224,41 @@ func (s *projectQueries[T]) requireProject() error {
 }
 
 // EnrollProject inserts or refreshes a project row (admin store).
-func (s *Store) EnrollProject(id, root string) error {
-	if id == "" {
-		return fmt.Errorf("project id is required")
+func (s *projectStore) EnrollProject(id, root string) error {
+	if id == "" || root == "" {
+		return errors.New("project id and root are required")
 	}
-	if root == "" {
-		return fmt.Errorf("project root is required")
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
-	now := time.Now().Unix()
-	_, err := s.db.Exec(
-		`INSERT INTO projects (id, root, enrolled_at) VALUES (?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET root = excluded.root`,
-		id, root, now,
-	)
-	return err
+	defer tx.Rollback()
+	if err := dbgen.New(tx).EnrollProject(context.Background(), dbgen.EnrollProjectParams{
+		ID: id, Root: root, EnrolledAt: time.Now().Unix(),
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteProject removes a project and all its index rows via CASCADE (admin store).
-func (s *Store) DeleteProject(id string) error {
+func (s *projectStore) DeleteProject(id string) error {
 	if id == "" {
-		return fmt.Errorf("project id is required")
+		return errors.New("project id is required")
 	}
-	_, err := s.db.Exec(`DELETE FROM projects WHERE id = ?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := dbgen.New(tx).DeleteProject(context.Background(), dbgen.DeleteProjectParams{ID: id}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-func (s *Store) assertForeignKeys() error {
-	var on int
-	if err := s.db.QueryRow(`PRAGMA foreign_keys`).Scan(&on); err != nil {
-		return fmt.Errorf("pragma foreign_keys: %w", err)
-	}
-	if on != 1 {
-		return errors.New("sqlite foreign_keys pragma is off")
-	}
-	return nil
+func (s *projectStore) Close() error {
+	return s.db.Close()
 }
 
 func (s *Store) Close() error {
@@ -297,8 +291,7 @@ func (s *Store) Snapshot() (IndexSnapshot, error) {
 }
 
 func (s *projectQueries[T]) indexRevision() (string, error) {
-	var revision string
-	err := s.db.QueryRow("SELECT index_revision FROM projects WHERE id = ?", s.projectID).Scan(&revision)
+	revision, err := s.queries().IndexRevision(context.Background(), dbgen.IndexRevisionParams{ID: s.projectID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrProjectNotEnrolled
 	}
@@ -351,7 +344,7 @@ func (s *Store) ApplyIndex(expected IndexSnapshot, updates []FileUpdate, removed
 		if err := w.resolveAllEdges(); err != nil {
 			return fmt.Errorf("resolve edges: %w", err)
 		}
-		if _, err := tx.Exec("UPDATE projects SET index_revision = lower(hex(randomblob(16))) WHERE id = ?", s.projectID); err != nil {
+		if err := w.queries().PublishRevision(context.Background(), dbgen.PublishRevisionParams{ID: s.projectID, Revision: rand.Text()}); err != nil {
 			return fmt.Errorf("publish index revision: %w", err)
 		}
 	}
@@ -429,86 +422,57 @@ func (s *projectQueries[T]) GetFile(path string) (*FileRow, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
-	row := s.db.QueryRow(
-		`SELECT id, path, sha256, COALESCE(language,''), indexed_at
-		 FROM files WHERE project_id = ? AND path = ?`,
-		s.projectID, path,
-	)
-	var f FileRow
-	if err := row.Scan(&f.ID, &f.Path, &f.SHA256, &f.Language, &f.IndexedAt); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
+	row, err := s.queries().GetFile(context.Background(), dbgen.GetFileParams{ProjectID: s.projectID, Path: path})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
+	f := fileRow(row)
 	return &f, nil
+}
+
+func fileRow(f dbgen.File) FileRow {
+	return FileRow{ID: f.ID, Path: f.Path, SHA256: f.SHA256, Language: f.Language.String, IndexedAt: f.IndexedAt}
 }
 
 func (s *indexWriter) upsertFile(path, sha256, language string) (int64, error) {
 	if err := s.requireProject(); err != nil {
 		return 0, err
 	}
-	now := time.Now().Unix()
-	row := s.db.QueryRow(
-		`INSERT INTO files (project_id, path, sha256, language, indexed_at)
-		 VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(project_id, path) DO UPDATE SET
-		   sha256=excluded.sha256,
-		   language=excluded.language,
-		   indexed_at=excluded.indexed_at
-		 RETURNING id`,
-		s.projectID, path, sha256, nullIfEmpty(language), now,
-	)
-	var id int64
-	if err := row.Scan(&id); err != nil {
-		return 0, err
-	}
-	return id, nil
+	return s.queries().UpsertFile(context.Background(), dbgen.UpsertFileParams{
+		ProjectID: s.projectID, Path: path, SHA256: sha256,
+		Language: nullableText(language), IndexedAt: time.Now().Unix(),
+	})
 }
 
 func (s *indexWriter) deleteFileSymbols(fileID int64) error {
-	_, err := s.db.Exec(`DELETE FROM symbols WHERE file_id = ?`, fileID)
-	return err
+	return s.queries().DeleteFileSymbols(context.Background(), dbgen.DeleteFileSymbolsParams{FileID: fileID})
 }
 
 func (s *indexWriter) deleteFileEdges(fileID int64) error {
-	_, err := s.db.Exec(`DELETE FROM edges WHERE from_file_id = ?`, fileID)
-	return err
+	return s.queries().DeleteFileEdges(context.Background(), dbgen.DeleteFileEdgesParams{FileID: fileID})
 }
 
 func (s *indexWriter) deleteFile(path string) error {
-	f, err := s.GetFile(path)
+	n, err := s.queries().DeleteFile(context.Background(), dbgen.DeleteFileParams{ProjectID: s.projectID, Path: path})
 	if err != nil {
 		return err
 	}
-	if f == nil {
+	if n != 1 {
 		return fmt.Errorf("prune %s: %w", path, ErrNotFound)
 	}
-	_, err = s.db.Exec(`DELETE FROM files WHERE id = ? AND project_id = ?`, f.ID, s.projectID)
-	return err
+	return nil
 }
 
 func (s *indexWriter) insertSymbols(fileID int64, symbols []parsers.Symbol) error {
+	q := s.queries()
 	for _, sym := range symbols {
-		res, err := s.db.Exec(
-			`INSERT INTO symbols
-			 (file_id, name, kind, line_start, line_end, signature, docstring, parent_name)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			fileID, sym.Name, sym.Kind, sym.LineStart, sym.LineEnd,
-			nullIfEmpty(sym.Signature), nullIfEmpty(sym.Docstring), nullIfEmpty(sym.ParentName),
-		)
-		if err != nil {
-			return err
-		}
-		rowid, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if _, err := s.db.Exec(
-			`INSERT INTO symbols_fts (rowid, name, kind, signature, docstring)
-			 VALUES (?, ?, ?, ?, ?)`,
-			rowid, sym.Name, sym.Kind, sym.Signature, sym.Docstring,
-		); err != nil {
+		if err := q.InsertSymbol(context.Background(), dbgen.InsertSymbolParams{
+			FileID: fileID, Name: sym.Name, Kind: sym.Kind, LineStart: int64(sym.LineStart), LineEnd: int64(sym.LineEnd),
+			Signature: nullableText(sym.Signature), Docstring: nullableText(sym.Docstring), ParentName: nullableText(sym.ParentName),
+		}); err != nil {
 			return err
 		}
 	}
@@ -516,25 +480,15 @@ func (s *indexWriter) insertSymbols(fileID int64, symbols []parsers.Symbol) erro
 }
 
 func (s *indexWriter) insertEdges(edges []EdgeInput) error {
+	q := s.queries()
 	for _, e := range edges {
-		if e.ToName == "" {
-			return fmt.Errorf("edge to_name is required")
+		if e.ToName == "" || e.Kind == "" || e.FromFileID == 0 {
+			return errors.New("edge kind, target name and source file are required")
 		}
-		if e.Kind == "" {
-			return fmt.Errorf("edge kind is required")
-		}
-		if e.FromFileID == 0 {
-			return fmt.Errorf("edge from_file_id is required")
-		}
-		_, err := s.db.Exec(
-			`INSERT INTO edges
-			 (kind, from_symbol_id, to_symbol_id, to_name, to_qualifier, from_file_id, line)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(kind, from_symbol_id, to_name, from_file_id, line) DO NOTHING`,
-			e.Kind, nullInt64(e.FromSymbolID), nullInt64(e.ToSymbolID), e.ToName,
-			nullIfEmpty(e.ToQualifier), e.FromFileID, e.Line,
-		)
-		if err != nil {
+		if err := q.InsertEdge(context.Background(), dbgen.InsertEdgeParams{
+			Kind: e.Kind, FromSymbolID: e.FromSymbolID, ToSymbolID: e.ToSymbolID, ToName: e.ToName,
+			ToQualifier: nullableText(e.ToQualifier), FromFileID: e.FromFileID, Line: int64(e.Line),
+		}); err != nil {
 			return err
 		}
 	}
@@ -542,29 +496,20 @@ func (s *indexWriter) insertEdges(edges []EdgeInput) error {
 }
 
 func (s *projectQueries[T]) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
-	rows, err := s.db.Query(
-		`SELECT id, file_id, name, kind, line_start, line_end,
-		        COALESCE(signature,''), COALESCE(docstring,''), COALESCE(parent_name,''),
-		        '', ''
-		 FROM symbols WHERE file_id = ?`,
-		fileID,
-	)
+	rows, err := s.queries().SymbolsByFile(context.Background(), dbgen.SymbolsByFileParams{FileID: fileID})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []SymbolRow
-	for rows.Next() {
-		var r SymbolRow
-		if err := rows.Scan(
-			&r.ID, &r.FileID, &r.Name, &r.Kind, &r.LineStart, &r.LineEnd,
-			&r.Signature, &r.Docstring, &r.ParentName, &r.Path, &r.Language,
-		); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
+	for _, r := range rows {
+		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, "", sql.NullString{}))
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+func symbolRow(id, fileID int64, name, kind string, lineStart, lineEnd int64, signature, docstring, parentName sql.NullString, path string, language sql.NullString) SymbolRow {
+	return SymbolRow{ID: id, FileID: fileID, Name: name, Kind: kind, LineStart: int(lineStart), LineEnd: int(lineEnd),
+		Signature: signature.String, Docstring: docstring.String, ParentName: parentName.String, Path: path, Language: language.String}
 }
 
 // resolveAllEdges links call edges to symbols. Precision over recall:
@@ -574,53 +519,24 @@ func (s *indexWriter) resolveAllEdges() error {
 	if err := s.requireProject(); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`
-		UPDATE edges SET to_symbol_id = NULL
-		WHERE kind = ?
-		  AND from_file_id IN (SELECT id FROM files WHERE project_id = ?)`,
-		EdgeCalls, s.projectID,
-	)
+	q := s.queries()
+	ctx := context.Background()
+	if err := q.ResetCallTargets(ctx, dbgen.ResetCallTargetsParams{Kind: EdgeCalls, ProjectID: s.projectID}); err != nil {
+		return err
+	}
+	pending, err := q.ListCallEdges(ctx, dbgen.ListCallEdgesParams{ProjectID: s.projectID, Kind: EdgeCalls})
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Query(`
-		SELECT e.id, e.to_name, e.from_file_id, COALESCE(e.to_qualifier,'') FROM edges e
-		JOIN files f ON f.id = e.from_file_id
-		WHERE f.project_id = ? AND e.kind = ?`,
-		s.projectID, EdgeCalls,
-	)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	type pair struct {
-		id        int64
-		name      string
-		fromFile  int64
-		qualifier string
-	}
-	var pending []pair
-	for rows.Next() {
-		var p pair
-		if err := rows.Scan(&p.id, &p.name, &p.fromFile, &p.qualifier); err != nil {
-			return err
-		}
-		pending = append(pending, p)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
 	for _, p := range pending {
-		sid, ok, err := s.resolveCallTarget(p.name, p.qualifier, p.fromFile)
+		sid, ok, err := s.resolveCallTarget(p.ToName, p.ToQualifier.String, p.FromFileID)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			continue
 		}
-		if _, err := s.db.Exec(`UPDATE edges SET to_symbol_id = ? WHERE id = ?`, sid, p.id); err != nil {
+		if err := q.SetCallTarget(ctx, dbgen.SetCallTargetParams{ID: p.ID, ToSymbolID: sql.NullInt64{Int64: sid, Valid: true}}); err != nil {
 			return err
 		}
 	}
@@ -628,121 +544,70 @@ func (s *indexWriter) resolveAllEdges() error {
 }
 
 func (s *indexWriter) resolveCallTarget(name, qualifier string, fromFileID int64) (int64, bool, error) {
-	const kinds = `s.kind IN ('function','method','class')`
-	var n int
-	var sid sql.NullInt64
-
+	q := s.queries()
+	ctx := context.Background()
+	var ids []int64
+	var err error
 	if qualifier != "" {
-		err := s.db.QueryRow(
-			`SELECT COUNT(*), MIN(s.id) FROM symbols s
-			 WHERE s.file_id = ? AND s.name = ? AND s.parent_name = ? AND `+kinds,
-			fromFileID, name, qualifier,
-		).Scan(&n, &sid)
-		if err != nil {
-			return 0, false, err
+		ids, err = q.QualifiedTargetsInFile(ctx, dbgen.QualifiedTargetsInFileParams{
+			FileID: fromFileID, Name: name, Qualifier: nullableText(qualifier),
+		})
+		if err != nil || len(ids) == 1 {
+			return uniqueID(ids, err)
 		}
-		if n == 1 && sid.Valid {
-			return sid.Int64, true, nil
-		}
-		err = s.db.QueryRow(
-			`SELECT COUNT(*), MIN(s.id) FROM symbols s
-			 JOIN files f ON f.id = s.file_id
-			 WHERE f.project_id = ? AND s.name = ? AND s.parent_name = ? AND `+kinds,
-			s.projectID, name, qualifier,
-		).Scan(&n, &sid)
-		if err != nil {
-			return 0, false, err
-		}
-		if n == 1 && sid.Valid {
-			return sid.Int64, true, nil
-		}
-		return 0, false, nil
+		ids, err = q.QualifiedTargetsInProject(ctx, dbgen.QualifiedTargetsInProjectParams{
+			ProjectID: s.projectID, Name: name, Qualifier: nullableText(qualifier),
+		})
+		return uniqueID(ids, err)
 	}
+	ids, err = q.TargetsInFile(ctx, dbgen.TargetsInFileParams{FileID: fromFileID, Name: name})
+	if err != nil || len(ids) == 1 {
+		return uniqueID(ids, err)
+	}
+	ids, err = q.TargetsInProject(ctx, dbgen.TargetsInProjectParams{ProjectID: s.projectID, Name: name})
+	return uniqueID(ids, err)
+}
 
-	err := s.db.QueryRow(
-		`SELECT COUNT(*), MIN(s.id) FROM symbols s
-		 WHERE s.file_id = ? AND s.name = ? AND `+kinds,
-		fromFileID, name,
-	).Scan(&n, &sid)
-	if err != nil {
+func uniqueID(ids []int64, err error) (int64, bool, error) {
+	if err != nil || len(ids) != 1 {
 		return 0, false, err
 	}
-	if n == 1 && sid.Valid {
-		return sid.Int64, true, nil
-	}
-	err = s.db.QueryRow(
-		`SELECT COUNT(*), MIN(s.id) FROM symbols s
-		 JOIN files f ON f.id = s.file_id
-		 WHERE f.project_id = ? AND s.name = ? AND `+kinds,
-		s.projectID, name,
-	).Scan(&n, &sid)
-	if err != nil {
-		return 0, false, err
-	}
-	if n == 1 && sid.Valid {
-		return sid.Int64, true, nil
-	}
-	return 0, false, nil
+	return ids[0], true, nil
 }
 
 func (s *projectQueries[T]) Stats() (Stats, error) {
 	if err := s.requireProject(); err != nil {
 		return Stats{}, err
 	}
-	var st Stats
-	st.ByKind = map[string]int{}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM files WHERE project_id = ?`, s.projectID).Scan(&st.Files); err != nil {
-		return st, err
-	}
-	if err := s.db.QueryRow(`
-		SELECT COUNT(*) FROM symbols s
-		JOIN files f ON f.id = s.file_id WHERE f.project_id = ?`, s.projectID).Scan(&st.Symbols); err != nil {
-		return st, err
-	}
-	if err := s.db.QueryRow(`
-		SELECT COUNT(*) FROM edges e
-		JOIN files f ON f.id = e.from_file_id WHERE f.project_id = ?`, s.projectID).Scan(&st.Edges); err != nil {
-		return st, err
-	}
-	if err := s.db.QueryRow(`
-		SELECT COUNT(*) FROM edges e
-		JOIN files f ON f.id = e.from_file_id
-		WHERE f.project_id = ? AND e.kind = ?`, s.projectID, EdgeCalls).Scan(&st.CallsTotal); err != nil {
-		return st, err
-	}
-	if err := s.db.QueryRow(`
-		SELECT COUNT(*) FROM edges e
-		JOIN files f ON f.id = e.from_file_id
-		WHERE f.project_id = ? AND e.kind = ? AND e.to_symbol_id IS NOT NULL`,
-		s.projectID, EdgeCalls).Scan(&st.CallsResolved); err != nil {
-		return st, err
-	}
-	langRows, err := s.db.Query(`
-		SELECT COALESCE(f.language,''),
-		       COUNT(*),
-		       SUM(CASE WHEN e.to_symbol_id IS NOT NULL THEN 1 ELSE 0 END)
-		FROM edges e
-		JOIN files f ON f.id = e.from_file_id
-		WHERE f.project_id = ? AND e.kind = ?
-		GROUP BY COALESCE(f.language,'')`,
-		s.projectID, EdgeCalls)
+	ctx := context.Background()
+	q := s.queries()
+	st := Stats{ByKind: map[string]int{}}
+	files, err := q.CountFiles(ctx, dbgen.CountFilesParams{ProjectID: s.projectID})
 	if err != nil {
 		return st, err
 	}
-	for langRows.Next() {
-		var lc LangCallStats
-		if err := langRows.Scan(&lc.Language, &lc.Total, &lc.Resolved); err != nil {
-			_ = langRows.Close()
-			return st, err
-		}
-		st.CallsByLanguage = append(st.CallsByLanguage, lc)
-	}
-	if err := langRows.Err(); err != nil {
-		_ = langRows.Close()
+	st.Files = int(files)
+	symbols, err := q.CountSymbols(ctx, dbgen.CountSymbolsParams{ProjectID: s.projectID})
+	if err != nil {
 		return st, err
 	}
-	if err := langRows.Close(); err != nil {
+	st.Symbols = int(symbols)
+	edges, err := q.CountEdges(ctx, dbgen.CountEdgesParams{ProjectID: s.projectID})
+	if err != nil {
 		return st, err
+	}
+	st.Edges = int(edges)
+	counts, err := q.CountCalls(ctx, dbgen.CountCallsParams{ProjectID: s.projectID, Kind: EdgeCalls})
+	if err != nil {
+		return st, err
+	}
+	st.CallsTotal, st.CallsResolved = int(counts.Total), int(counts.Resolved)
+	langs, err := q.CallsByLanguage(ctx, dbgen.CallsByLanguageParams{ProjectID: s.projectID, Kind: EdgeCalls})
+	if err != nil {
+		return st, err
+	}
+	for _, lc := range langs {
+		st.CallsByLanguage = append(st.CallsByLanguage, LangCallStats{Language: lc.Language.String, Total: int(lc.Total), Resolved: int(lc.Resolved)})
 	}
 	sort.Slice(st.CallsByLanguage, func(i, j int) bool {
 		ui := st.CallsByLanguage[i].Total - st.CallsByLanguage[i].Resolved
@@ -752,36 +617,20 @@ func (s *projectQueries[T]) Stats() (Stats, error) {
 		}
 		return st.CallsByLanguage[i].Language < st.CallsByLanguage[j].Language
 	})
-	rows, err := s.db.Query(`
-		SELECT s.kind, COUNT(*) FROM symbols s
-		JOIN files f ON f.id = s.file_id
-		WHERE f.project_id = ?
-		GROUP BY s.kind ORDER BY COUNT(*) DESC`, s.projectID)
+	byKind, err := q.SymbolsByKind(ctx, dbgen.SymbolsByKindParams{ProjectID: s.projectID})
 	if err != nil {
 		return st, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var kind string
-		var n int
-		if err := rows.Scan(&kind, &n); err != nil {
-			return st, err
-		}
-		st.ByKind[kind] = n
+	for _, row := range byKind {
+		st.ByKind[row.Kind] = int(row.Total)
 	}
-	var last sql.NullInt64
-	if err := s.db.QueryRow(`SELECT MAX(indexed_at) FROM files WHERE project_id = ?`, s.projectID).Scan(&last); err != nil {
+	last, err := q.LastIndexed(ctx, dbgen.LastIndexedParams{ProjectID: s.projectID})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return st, err
 	}
-	if last.Valid {
-		st.LastIndexed = last.Int64
-	}
-	hot, err := s.Hotspots(5)
-	if err != nil {
-		return st, err
-	}
-	st.Hotspots = hot
-	return st, nil
+	st.LastIndexed = last
+	st.Hotspots, err = s.Hotspots(5)
+	return st, err
 }
 
 func (s *projectQueries[T]) Hotspots(limit int) ([]Hotspot, error) {
@@ -791,63 +640,48 @@ func (s *projectQueries[T]) Hotspots(limit int) ([]Hotspot, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("limit must be > 0")
 	}
-	rows, err := s.db.Query(`
-		SELECT e.to_name, COALESCE(tf.path, ''), COUNT(*) AS fan_in
-		FROM edges e
-		JOIN files ff ON ff.id = e.from_file_id
-		LEFT JOIN symbols ts ON ts.id = e.to_symbol_id
-		LEFT JOIN files tf ON tf.id = ts.file_id
-		WHERE e.kind = ? AND ff.project_id = ?
-		GROUP BY e.to_name
-		ORDER BY fan_in DESC, e.to_name
-		LIMIT ?`, EdgeCalls, s.projectID, limit)
+	rows, err := s.queries().Hotspots(context.Background(), dbgen.HotspotsParams{Kind: EdgeCalls, ProjectID: s.projectID, MaxRows: int64(limit)})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []Hotspot
-	for rows.Next() {
-		var h Hotspot
-		if err := rows.Scan(&h.Name, &h.Path, &h.FanIn); err != nil {
-			return nil, err
-		}
-		out = append(out, h)
+	for _, r := range rows {
+		out = append(out, Hotspot{Name: r.ToName, Path: r.Path.String, FanIn: int(r.FanIn)})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) LookupSymbol(name string) ([]SymbolRow, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
-	rows, err := s.querySymbols(
-		`SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end,
-		        COALESCE(s.signature,''), COALESCE(s.docstring,''), COALESCE(s.parent_name,''),
-		        f.path, COALESCE(f.language,'')
-		 FROM symbols s JOIN files f ON f.id = s.file_id
-		 WHERE f.project_id = ? AND lower(s.name) = lower(?)
-		 ORDER BY s.kind, f.path, s.line_start
-		 LIMIT 20`,
-		s.projectID, name,
-	)
+	q := s.queries()
+	ctx := context.Background()
+	exact, err := q.LookupExact(ctx, dbgen.LookupExactParams{ProjectID: s.projectID, Name: name})
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) > 0 {
-		return rows, nil
+	var out []SymbolRow
+	for _, r := range exact {
+		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language))
 	}
-	return s.querySymbols(
-		`SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end,
-		        COALESCE(s.signature,''), COALESCE(s.docstring,''), COALESCE(s.parent_name,''),
-		        f.path, COALESCE(f.language,'')
-		 FROM symbols s JOIN files f ON f.id = s.file_id
-		 WHERE f.project_id = ? AND lower(s.name) LIKE lower(?) || '%'
-		 ORDER BY s.kind, f.path, s.line_start
-		 LIMIT 20`,
-		s.projectID, name,
-	)
+	if len(out) > 0 {
+		return out, nil
+	}
+	prefix, err := q.LookupPrefix(ctx, dbgen.LookupPrefixParams{ProjectID: s.projectID, Name: name})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range prefix {
+		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language))
+	}
+	return out, nil
 }
 
+//go:embed sql/fts_search.sql
+var ftsSearchSQL string
+
+// FTSSearch uses SQLite's native FTS5 MATCH and rowid syntax.
 func (s *Store) FTSSearch(query string, limit int) ([]SymbolRow, error) {
 	if err := s.requireProject(); err != nil {
 		return nil, err
@@ -855,83 +689,7 @@ func (s *Store) FTSSearch(query string, limit int) ([]SymbolRow, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("limit must be > 0")
 	}
-	return s.querySymbols(
-		`SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end,
-		        COALESCE(s.signature,''), COALESCE(s.docstring,''), COALESCE(s.parent_name,''),
-		        f.path, COALESCE(f.language,'')
-		 FROM symbols s JOIN files f ON f.id = s.file_id
-		 WHERE f.project_id = ?
-		   AND s.id IN (
-		     SELECT rowid FROM symbols_fts WHERE symbols_fts MATCH ?
-		   )
-		 ORDER BY f.path, s.line_start
-		 LIMIT ?`,
-		s.projectID, query, limit,
-	)
-}
-
-func (s *Store) FileContext(path string) (*FileContext, error) {
-	if err := s.requireProject(); err != nil {
-		return nil, err
-	}
-	var id int64
-	var lang sql.NullString
-	err := s.db.QueryRow(
-		`SELECT id, language FROM files WHERE project_id = ? AND path = ?`,
-		s.projectID, path,
-	).Scan(&id, &lang)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.db.Query(
-		`SELECT name, kind, line_start, line_end, COALESCE(signature,''), COALESCE(parent_name,'')
-		 FROM symbols WHERE file_id = ? ORDER BY line_start`,
-		id,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	fc := &FileContext{Path: path, Language: lang.String}
-	for rows.Next() {
-		var sym SymbolRow
-		if err := rows.Scan(&sym.Name, &sym.Kind, &sym.LineStart, &sym.LineEnd, &sym.Signature, &sym.ParentName); err != nil {
-			return nil, err
-		}
-		fc.Symbols = append(fc.Symbols, sym)
-	}
-	return fc, nil
-}
-
-func (s *projectQueries[T]) AllFiles() ([]FileRow, error) {
-	if err := s.requireProject(); err != nil {
-		return nil, err
-	}
-	rows, err := s.db.Query(
-		`SELECT id, path, sha256, COALESCE(language,''), indexed_at
-		 FROM files WHERE project_id = ? ORDER BY path`,
-		s.projectID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []FileRow
-	for rows.Next() {
-		var f FileRow
-		if err := rows.Scan(&f.ID, &f.Path, &f.SHA256, &f.Language, &f.IndexedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) querySymbols(query string, args ...any) ([]SymbolRow, error) {
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.db.QueryContext(context.Background(), ftsSearchSQL, s.projectID, query, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -939,10 +697,8 @@ func (s *Store) querySymbols(query string, args ...any) ([]SymbolRow, error) {
 	var out []SymbolRow
 	for rows.Next() {
 		var r SymbolRow
-		if err := rows.Scan(
-			&r.ID, &r.FileID, &r.Name, &r.Kind, &r.LineStart, &r.LineEnd,
-			&r.Signature, &r.Docstring, &r.ParentName, &r.Path, &r.Language,
-		); err != nil {
+		if err := rows.Scan(&r.ID, &r.FileID, &r.Name, &r.Kind, &r.LineStart, &r.LineEnd,
+			&r.Signature, &r.Docstring, &r.ParentName, &r.Path, &r.Language); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -950,16 +706,35 @@ func (s *Store) querySymbols(query string, args ...any) ([]SymbolRow, error) {
 	return out, rows.Err()
 }
 
-func nullIfEmpty(s string) any {
-	if s == "" {
-		return nil
+func (s *Store) FileContext(path string) (*FileContext, error) {
+	f, err := s.GetFile(path)
+	if err != nil || f == nil {
+		return nil, err
 	}
-	return s
+	symbols, err := s.SymbolsByFile(f.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &FileContext{Path: path, Language: f.Language, Symbols: symbols}, nil
 }
 
-func nullInt64(v sql.NullInt64) any {
-	if !v.Valid {
-		return nil
+func (s *projectQueries[T]) AllFiles() ([]FileRow, error) {
+	if err := s.requireProject(); err != nil {
+		return nil, err
 	}
-	return v.Int64
+	rows, err := s.queries().ListFiles(context.Background(), dbgen.ListFilesParams{ProjectID: s.projectID})
+	if err != nil {
+		return nil, err
+	}
+	var out []FileRow
+	for _, f := range rows {
+		out = append(out, fileRow(f))
+	}
+	return out, nil
+}
+
+
+
+func nullableText(s string) sql.NullString {
+	return sql.NullString{String: s, Valid: s != ""}
 }

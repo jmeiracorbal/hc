@@ -1,6 +1,8 @@
 package migrate
 
 import (
+	"context"
+	_ "embed"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jmeiracorbal/hc/internal/config"
+	"github.com/jmeiracorbal/hc/internal/persistence/dbgen"
 
 	_ "modernc.org/sqlite"
 )
@@ -62,82 +65,45 @@ var Migrations = []Migration{
 	},
 }
 
-const baselineSQL = `
-CREATE TABLE IF NOT EXISTS meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
+//go:embed sql/005_meta.sql
+var metaDDL string
 
-CREATE TABLE IF NOT EXISTS projects (
-    id          TEXT PRIMARY KEY,
-    root        TEXT NOT NULL UNIQUE,
-    enrolled_at INTEGER NOT NULL
-);
+//go:embed sql/005_base.sql
+var baselineDDL string
 
-CREATE TABLE IF NOT EXISTS files (
-    id          INTEGER PRIMARY KEY,
-    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    path        TEXT NOT NULL,
-    sha256      TEXT NOT NULL,
-    language    TEXT,
-    indexed_at  INTEGER NOT NULL,
-    UNIQUE(project_id, path)
-);
+//go:embed sql/006_cocos.sql
+var cocosDDL string
 
-CREATE TABLE IF NOT EXISTS symbols (
-    id          INTEGER PRIMARY KEY,
-    file_id     INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
-    name        TEXT NOT NULL,
-    kind        TEXT NOT NULL,
-    line_start  INTEGER NOT NULL,
-    line_end    INTEGER NOT NULL,
-    signature   TEXT,
-    docstring   TEXT,
-    parent_name TEXT
-);
+//go:embed sql/fts_schema.sql
+var ftsDDL string
 
-CREATE TABLE IF NOT EXISTS edges (
-    id             INTEGER PRIMARY KEY,
-    kind           TEXT NOT NULL,
-    from_symbol_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
-    to_symbol_id   INTEGER REFERENCES symbols(id) ON DELETE SET NULL,
-    to_name        TEXT NOT NULL,
-    to_qualifier   TEXT,
-    from_file_id   INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
-    line           INTEGER NOT NULL,
-    UNIQUE(kind, from_symbol_id, to_name, from_file_id, line)
-);
+//go:embed sql/007_revision.sql
+var revisionDDL string
 
-CREATE INDEX IF NOT EXISTS idx_files_project ON files(project_id);
-CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(kind, to_symbol_id);
-CREATE INDEX IF NOT EXISTS idx_edges_to_name ON edges(kind, to_name);
-CREATE INDEX IF NOT EXISTS idx_edges_from ON edges(kind, from_symbol_id);
-CREATE INDEX IF NOT EXISTS idx_edges_file ON edges(from_file_id);
-CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
-CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_id);
+//go:embed sql/007_invalidate.sql
+var invalidateDDL string
 
-CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
-    name, kind, signature, docstring,
-    tokenize='trigram'
-);
+//go:embed sql/007_fts_insert.sql
+var ftsInsertDDL string
 
-CREATE TRIGGER IF NOT EXISTS symbols_ad_fts
-AFTER DELETE ON symbols BEGIN
-    DELETE FROM symbols_fts WHERE rowid = OLD.id;
-END;
+//go:embed sql/005_qualifier.sql
+var qualifierDDL string
 
-CREATE TABLE IF NOT EXISTS cocos (
-    id            TEXT PRIMARY KEY NOT NULL,
-    language      TEXT NOT NULL,
-    version       TEXT NOT NULL,
-    priority      INTEGER NOT NULL,
-    contract      TEXT NOT NULL,
-    wasm_path     TEXT NOT NULL,
-    manifest_path TEXT NOT NULL,
-    installed_at  TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_cocos_language ON cocos(language);
-`
+//go:embed sql/table_exists.sql
+var tableExistsSQL string
+
+//go:embed sql/column_exists.sql
+var columnExistsSQL string
+
+//go:embed sql/foreign_keys.sql
+var foreignKeysSQL string
+
+//go:embed sql/journal_mode.sql
+var journalModeSQL string
+
+//go:embed sql/checkpoint.sql
+var checkpointSQL string
+
 
 func CurrentSchema() int {
 	return config.SchemaVersion
@@ -167,15 +133,18 @@ func openDSN(dbPath string) string {
 
 // ReadVersion returns meta.schema_version as int. 0 if missing or no meta table.
 func ReadVersion(db *sql.DB) (int, error) {
-	var value string
-	err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, config.SchemaVersionKey).Scan(&value)
+	exists, err := tableExists(db, "meta")
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
-		}
-		if strings.Contains(err.Error(), "no such table") {
-			return 0, nil
-		}
+		return 0, err
+	}
+	if !exists {
+		return 0, nil
+	}
+	value, err := dbgen.New(db).ReadSchemaVersion(context.Background(), dbgen.ReadSchemaVersionParams{Key: config.SchemaVersionKey})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
 		return 0, err
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(value))
@@ -194,20 +163,15 @@ func IsEmpty(db *sql.DB) (bool, error) {
 	if have != 0 {
 		return false, nil
 	}
-	var tableCount int
-	if err := db.QueryRow(
-		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='projects'`,
-	).Scan(&tableCount); err != nil {
+	exists, err := tableExists(db, "projects")
+	if err != nil {
 		return false, err
 	}
-	if tableCount == 0 {
+	if !exists {
 		return true, nil
 	}
-	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&n); err != nil {
-		return false, err
-	}
-	return n == 0, nil
+	n, err := ProjectCount(db)
+	return n == 0, err
 }
 
 // Pending returns migrations with Version in (have, want].
@@ -297,103 +261,131 @@ func ApplyPending(db *sql.DB) (applied []int, err error) {
 }
 
 func setVersion(tx *sql.Tx, version int) error {
-	_, err := tx.Exec(
-		`INSERT INTO meta (key, value) VALUES (?, ?)
-		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-		config.SchemaVersionKey, strconv.Itoa(version),
-	)
-	return err
+	return dbgen.New(tx).SetSchemaVersion(context.Background(), dbgen.SetSchemaVersionParams{
+		Key: config.SchemaVersionKey, Value: strconv.Itoa(version),
+	})
 }
 
 func upEnsureV5(tx *sql.Tx) error {
-	var projectsTable int
-	if err := tx.QueryRow(
-		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='projects'`,
-	).Scan(&projectsTable); err != nil {
+	if _, err := tx.Exec(metaDDL); err != nil {
 		return err
 	}
-	if projectsTable == 0 {
-		if _, err := tx.Exec(baselineSQL); err != nil {
-			return err
+	exists, err := tableExists(tx, "projects")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		for _, ddl := range []string{baselineDDL, ftsDDL, cocosDDL} {
+			if _, err := tx.Exec(ddl); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
-	var edgesTable int
-	if err := tx.QueryRow(
-		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='edges'`,
-	).Scan(&edgesTable); err != nil {
+	edgesExist, err := tableExists(tx, "edges")
+	if err != nil {
 		return err
 	}
-	if edgesTable > 0 {
+	if edgesExist {
 		hasCol, err := columnExists(tx, "edges", "to_qualifier")
 		if err != nil {
 			return err
 		}
 		if !hasCol {
-			if _, err := tx.Exec(`ALTER TABLE edges ADD COLUMN to_qualifier TEXT`); err != nil {
+			if _, err := tx.Exec(qualifierDDL); err != nil {
 				return err
 			}
 		}
-	}
-	// asegurar meta existe para setVersion posterior
-	if _, err := tx.Exec(`
-		CREATE TABLE IF NOT EXISTS meta (
-			key   TEXT PRIMARY KEY,
-			value TEXT NOT NULL
-		)`); err != nil {
-		return err
 	}
 	return nil
 }
 
 func upEnsureV6Cocos(tx *sql.Tx) error {
-	_, err := tx.Exec(`
-CREATE TABLE IF NOT EXISTS cocos (
-    id            TEXT PRIMARY KEY NOT NULL,
-    language      TEXT NOT NULL,
-    version       TEXT NOT NULL,
-    priority      INTEGER NOT NULL,
-    contract      TEXT NOT NULL,
-    wasm_path     TEXT NOT NULL,
-    manifest_path TEXT NOT NULL,
-    installed_at  TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_cocos_language ON cocos(language);
-`)
+	_, err := tx.Exec(cocosDDL)
 	return err
 }
 
 // upAtomicIndexPublication discards derived data written without atomic guarantees.
 // Project enrollment and the extension registry remain intact.
 func upAtomicIndexPublication(tx *sql.Tx) error {
-	_, err := tx.Exec(`
-ALTER TABLE projects ADD COLUMN index_revision TEXT NOT NULL DEFAULT '';
-DELETE FROM edges;
-DELETE FROM symbols;
-DELETE FROM files;
-CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
-    name, kind, signature, docstring,
-    tokenize='trigram'
-);
-DELETE FROM symbols_fts;
-CREATE TRIGGER IF NOT EXISTS symbols_ad_fts
-AFTER DELETE ON symbols BEGIN
-    DELETE FROM symbols_fts WHERE rowid = OLD.id;
-END;
-`)
-	return err
+	for _, ddl := range []string{revisionDDL, ftsDDL, invalidateDDL, ftsInsertDDL} {
+		if _, err := tx.Exec(ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type schemaReader interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func tableExists(db schemaReader, table string) (bool, error) {
+	var n int
+	err := db.QueryRow(tableExistsSQL, table).Scan(&n)
+	return n != 0, err
 }
 
 func columnExists(tx *sql.Tx, table, column string) (bool, error) {
 	var n int
-	err := tx.QueryRow(
-		`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`,
-		table, column,
-	).Scan(&n)
+	err := tx.QueryRow(columnExistsSQL, table, column).Scan(&n)
+	return n != 0, err
+}
+
+// OpenReady opens the shared database, applying migrations only to a new database.
+func OpenReady(path string) (*sql.DB, error) {
+	db, err := OpenDB(path)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return n > 0, nil
+	ready := false
+	defer func() {
+		if !ready {
+			_ = db.Close()
+		}
+	}()
+	on, err := ForeignKeys(db)
+	if err != nil {
+		return nil, err
+	}
+	if !on {
+		return nil, errors.New("sqlite foreign_keys pragma is off")
+	}
+	empty, err := IsEmpty(db)
+	if err != nil {
+		return nil, err
+	}
+	if empty {
+		if _, err := ApplyPending(db); err != nil {
+			return nil, err
+		}
+	} else if err := CheckReady(db); err != nil {
+		return nil, err
+	}
+	ready = true
+	return db, nil
+}
+
+func ForeignKeys(db *sql.DB) (bool, error) {
+	var on int
+	err := db.QueryRow(foreignKeysSQL).Scan(&on)
+	return on == 1, err
+}
+
+func JournalMode(db *sql.DB) (string, error) {
+	var mode string
+	err := db.QueryRow(journalModeSQL).Scan(&mode)
+	return mode, err
+}
+
+func ProjectCount(db *sql.DB) (int, error) {
+	n, err := dbgen.New(db).CountProjects(context.Background())
+	return int(n), err
+}
+
+func GlobalCallCounts(db *sql.DB, kind string) (total, resolved int, err error) {
+	counts, err := dbgen.New(db).GlobalCallCounts(context.Background(), dbgen.GlobalCallCountsParams{Kind: kind})
+	return int(counts.Total), int(counts.Resolved), err
 }
 
 // Backup checkpoints WAL then copies dbPath to <db>.bak.<utc>.
@@ -408,7 +400,7 @@ func Backup(dbPath string) (bakPath string, err error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := db.Exec(`PRAGMA wal_checkpoint(FULL)`); err != nil {
+	if _, err := db.Exec(checkpointSQL); err != nil {
 		_ = db.Close()
 		return "", fmt.Errorf("wal_checkpoint: %w", err)
 	}

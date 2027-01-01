@@ -36,7 +36,10 @@ func IndexPath(start string, force bool) (Result, error) {
 		return Result{}, err
 	}
 	defer st.Close()
+	return scanProject(st, root, force)
+}
 
+func scanProject(st store.IndexRepository, root string, force bool) (Result, error) {
 	pins, err := coco.LoadPins(root)
 	if err != nil {
 		return Result{}, err

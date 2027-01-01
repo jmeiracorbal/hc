@@ -1,8 +1,11 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"strings"
+
+	"github.com/jmeiracorbal/hc/internal/persistence/dbgen"
 )
 
 // PackageEntry is one symbol under a directory prefix, with call fan-in.
@@ -34,23 +37,15 @@ func (s *Store) PackageOutline(dir string) (*PackageOutline, error) {
 		}
 	}
 
-	rows, err := s.querySymbols(
-		`SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end,
-		        COALESCE(s.signature,''), COALESCE(s.docstring,''), COALESCE(s.parent_name,''),
-		        f.path, COALESCE(f.language,'')
-		 FROM symbols s JOIN files f ON f.id = s.file_id
-		 WHERE f.project_id = ?
-		   AND (f.path = ? OR f.path LIKE ? || '/%')
-		 ORDER BY f.path, s.line_start`,
-		s.projectID, dir, dir,
-	)
+	rows, err := s.queries().SymbolsInDirectory(context.Background(), dbgen.SymbolsInDirectoryParams{ProjectID: s.projectID, Directory: dir})
 	if err != nil {
 		return nil, err
 	}
 
 	files := map[string]struct{}{}
 	out := &PackageOutline{Dir: dir, Entries: make([]PackageEntry, 0, len(rows))}
-	for _, sym := range rows {
+	for _, r := range rows {
+		sym := symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language)
 		files[sym.Path] = struct{}{}
 		fanIn, err := s.FanInCount(sym)
 		if err != nil {

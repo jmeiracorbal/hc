@@ -1,0 +1,44 @@
+-- name: LookupExact :many
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND lower(s.name) = lower(sqlc.arg(name))
+ORDER BY s.kind, f.path, s.line_start LIMIT 20;
+
+-- name: LookupPrefix :many
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND lower(s.name) LIKE lower(sqlc.arg(name)) || '%'
+ORDER BY s.kind, f.path, s.line_start LIMIT 20;
+
+-- name: SymbolByID :one
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND s.id = sqlc.arg(id);
+
+-- name: SymbolsInDirectory :many
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND (f.path = sqlc.arg(directory) OR f.path LIKE sqlc.arg(directory) || '/%')
+ORDER BY f.path, s.line_start;
+
+-- name: Callers :many
+SELECT e.from_symbol_id AS symbol_id, fs.name AS symbol_name, f.path, e.line, fs.kind
+FROM edges e JOIN files f ON f.id = e.from_file_id LEFT JOIN symbols fs ON fs.id = e.from_symbol_id
+WHERE e.kind = sqlc.arg(kind) AND f.project_id = sqlc.arg(project_id)
+  AND (e.to_symbol_id = sqlc.narg(symbol_id) OR (e.to_symbol_id IS NULL AND e.to_name = sqlc.arg(symbol_name)))
+ORDER BY f.path, e.line LIMIT sqlc.arg(max_rows);
+
+-- name: Callees :many
+SELECT e.to_symbol_id AS symbol_id, e.to_name AS symbol_name, f.path, e.line, ts.kind
+FROM edges e JOIN files f ON f.id = e.from_file_id LEFT JOIN symbols ts ON ts.id = e.to_symbol_id
+WHERE e.kind = sqlc.arg(kind) AND e.from_symbol_id = sqlc.narg(symbol_id) AND f.project_id = sqlc.arg(project_id)
+ORDER BY e.line LIMIT sqlc.arg(max_rows);
+
+-- name: EdgeNamesBySymbol :many
+SELECT DISTINCT to_name FROM edges WHERE kind = sqlc.arg(kind) AND from_symbol_id = sqlc.narg(symbol_id) ORDER BY to_name LIMIT sqlc.arg(max_rows);
+
+-- name: ImportsByFile :many
+SELECT to_name FROM edges WHERE kind = sqlc.arg(kind) AND from_file_id = sqlc.arg(file_id) ORDER BY line LIMIT sqlc.arg(max_rows);
+
+-- name: Importers :many
+SELECT e.to_name, f.path, e.line FROM edges e JOIN files f ON f.id = e.from_file_id
+WHERE e.kind = sqlc.arg(kind) AND f.project_id = sqlc.arg(project_id)
+  AND (e.to_name LIKE '%' || sqlc.arg(file_path) || '%' OR e.to_name LIKE '%' || sqlc.arg(base_name) || '%')
+ORDER BY f.path, e.line LIMIT sqlc.arg(max_rows);
+
+-- name: FanIn :one
+SELECT COUNT(*) FROM edges e JOIN files f ON f.id = e.from_file_id
+WHERE e.kind = sqlc.arg(kind) AND f.project_id = sqlc.arg(project_id)
+  AND (e.to_symbol_id = sqlc.narg(symbol_id) OR (e.to_symbol_id IS NULL AND e.to_name = sqlc.arg(symbol_name)));

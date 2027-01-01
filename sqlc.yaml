@@ -1,0 +1,17 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema:
+      - "internal/migrate/sql/005_meta.sql"
+      - "internal/migrate/sql/005_base.sql"
+      - "internal/migrate/sql/006_cocos.sql"
+      - "internal/migrate/sql/007_revision.sql"
+    queries: "internal/persistence/queries"
+    gen:
+      go:
+        package: "dbgen"
+        out: "internal/persistence/dbgen"
+        sql_package: "database/sql"
+        query_parameter_limit: 0
+        rename:
+          sha256: "SHA256"
