@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/contract"
 	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
@@ -58,8 +58,8 @@ func TestOpen_ForeignKeysEnabled(t *testing.T) {
 
 func TestFK_RejectOrphanSymbol(t *testing.T) {
 	st := openTestWriter(t)
-	err := st.insertSymbols(999, []parsers.Symbol{{
-		Name: "ghost", Kind: "function", LineStart: 1, LineEnd: 1,
+	err := st.insertSymbols(999, []contract.Symbol{{
+		Name: "ghost", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:1,ColumnEnd:2},
 	}})
 	if err == nil {
 		t.Fatal("expected FK violation for orphan symbol")
@@ -72,7 +72,7 @@ func TestFK_RejectOrphanEdge(t *testing.T) {
 		Kind:       EdgeCalls,
 		ToName:     "x",
 		FromFileID: 999,
-		Line:       1,
+		Line:1, ColumnStart:1, LineEnd:1, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
 	}})
 	if err == nil {
 		t.Fatal("expected FK violation for orphan edge")
@@ -81,12 +81,12 @@ func TestFK_RejectOrphanEdge(t *testing.T) {
 
 func TestFK_DeleteFileCascades(t *testing.T) {
 	st := openTestWriter(t)
-	fileID, err := st.upsertFile("a.py", "sha-a", "python")
+	fileID, err := st.upsertFile("a.py", "sha-a", "python", "a.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(fileID, []parsers.Symbol{
-		{Name: "foo", Kind: "function", LineStart: 1, LineEnd: 2},
+	if err := st.insertSymbols(fileID, []contract.Symbol{
+		{Name: "foo", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:2,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestFK_DeleteFileCascades(t *testing.T) {
 		FromSymbolID: sql.NullInt64{Int64: syms[0].ID, Valid: true},
 		ToName:       "bar",
 		FromFileID:   fileID,
-		Line:         2,
+		Line:2, ColumnStart:1, LineEnd:2, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -128,21 +128,21 @@ func TestFK_DeleteFileCascades(t *testing.T) {
 
 func TestFK_DeleteCalleeSetsNull(t *testing.T) {
 	st := openTestWriter(t)
-	callerFile, err := st.upsertFile("caller.py", "sha-c", "python")
+	callerFile, err := st.upsertFile("caller.py", "sha-c", "python", "caller.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	calleeFile, err := st.upsertFile("callee.py", "sha-t", "python")
+	calleeFile, err := st.upsertFile("callee.py", "sha-t", "python", "callee.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(callerFile, []parsers.Symbol{
-		{Name: "caller", Kind: "function", LineStart: 1, LineEnd: 3},
+	if err := st.insertSymbols(callerFile, []contract.Symbol{
+		{Name: "caller", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:3,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(calleeFile, []parsers.Symbol{
-		{Name: "target", Kind: "function", LineStart: 1, LineEnd: 2},
+	if err := st.insertSymbols(calleeFile, []contract.Symbol{
+		{Name: "target", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:2,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestFK_DeleteCalleeSetsNull(t *testing.T) {
 		ToSymbolID:   sql.NullInt64{Int64: callees[0].ID, Valid: true},
 		ToName:       "target",
 		FromFileID:   callerFile,
-		Line:         2,
+		Line:2, ColumnStart:1, LineEnd:2, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -180,12 +180,12 @@ func TestFK_DeleteCalleeSetsNull(t *testing.T) {
 
 func TestFK_DeleteSymbolCleansFTS(t *testing.T) {
 	st := openTestWriter(t)
-	fileID, err := st.upsertFile("b.py", "sha-b", "python")
+	fileID, err := st.upsertFile("b.py", "sha-b", "python", "b.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(fileID, []parsers.Symbol{
-		{Name: "keepme", Kind: "function", LineStart: 1, LineEnd: 1},
+	if err := st.insertSymbols(fileID, []contract.Symbol{
+		{Name: "keepme", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:1,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -251,18 +251,18 @@ func TestTwoProjectIsolation(t *testing.T) {
 	}
 	defer s2.Close()
 
-	if err := s1.ApplyIndex(IndexSnapshot{}, []FileUpdate{{Path: "a.py", SHA256: "sha-1", Language: "python"}}, nil); err != nil {
+	if err := s1.ApplyIndex(IndexSnapshot{}, []FileUpdate{{Path: "a.py", SHA256: "sha-1", Language: "python",Parsed:contract.ParseResult{Version:contract.Version,Module:"a"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s2.ApplyIndex(IndexSnapshot{}, []FileUpdate{{
 		Path: "b.py", SHA256: "sha-2", Language: "python",
-		Parsed: parsers.ParseResult{
-			Symbols: []parsers.Symbol{
-				{Name: "only_p2", Kind: "function", LineStart: 1, LineEnd: 3},
+		Parsed: contract.ParseResult{Version:contract.Version,Module:"b",
+			Symbols: []contract.Symbol{
+				{Name: "only_p2", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:3,ColumnEnd:2}},
 			},
-			Refs: []parsers.Ref{
-				{Kind: parsers.RefCalls, FromName: "only_p2", ToName: "private_target", Line: 2},
-				{Kind: parsers.RefImports, ToName: "private_module", Line: 1},
+			Refs: []contract.Ref{
+				{Kind:contract.RefCalls,FromID:(contract.Symbol{Name:"only_p2",Kind:"function",Range:contract.Range{LineStart:1,ColumnStart:1,LineEnd:3,ColumnEnd:2}}).LocalID(),ToName:"private_target",Range:contract.Range{LineStart:2,ColumnStart:1,LineEnd:2,ColumnEnd:2},TargetKind:contract.TargetName,Expression:"private_target"},
+				{Kind:contract.RefImports,ToName:"private_module",Range:contract.Range{LineStart:4,ColumnStart:1,LineEnd:4,ColumnEnd:2},TargetKind:contract.TargetModule,Expression:"private_module"},
 			},
 		},
 	}}, nil); err != nil {
@@ -299,16 +299,17 @@ func TestTwoProjectIsolation(t *testing.T) {
 		t.Fatalf("p2 lookup=%+v", hit2)
 	}
 	sym := hit2[0]
+	if hit,err:=s1.Explore(sym.CanonicalID);err!=nil||hit!=nil{t.Fatalf("cross-project identity=%v err=%v",hit,err)}
 	if rows, err := s1.SymbolsByFile(sym.FileID); err != nil || len(rows) != 0 {
 		t.Fatalf("cross-project file symbols=%v err=%v", rows, err)
 	}
-	if names, err := s1.CalleeNames(sym.ID, 10); err != nil || len(names) != 0 {
+	if names, err := s1.CallOccurrences(sym.ID, 10); err != nil || len(names) != 0 {
 		t.Fatalf("cross-project callees=%v err=%v", names, err)
 	}
 	if imports, err := s1.importsOfFile(sym.FileID); err != nil || len(imports) != 0 {
 		t.Fatalf("cross-project imports=%v err=%v", imports, err)
 	}
-	if names, err := s2.CalleeNames(sym.ID, 10); err != nil || len(names) != 1 || names[0] != "private_target" {
+	if names, err := s2.CallOccurrences(sym.ID, 10); err != nil || len(names) != 1 || names[0].SymbolName != "private_target" || names[0].Resolution!=contract.Unresolved {
 		t.Fatalf("own project callees=%v err=%v", names, err)
 	}
 	if hits, err := s1.FTSSearch("only_p2", 10); err != nil || len(hits) != 0 {

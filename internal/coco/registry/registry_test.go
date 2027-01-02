@@ -17,7 +17,7 @@ func TestCocoRepository(t *testing.T) {
 	}
 	defer r.Close()
 
-	rec := Record{ID: "test/lang", Language: "lang", Version: "1", Priority: 10, Contract: "wasm/v1",
+	rec := Record{ID: "test/lang", Language: "lang", Version: "1", Priority: 10, Contract: "wasm/v2",
 		WasmPath: "/test.wasm", ManifestPath: "/test.toml", InstalledAt: time.Now().UTC()}
 	if err := r.Upsert(rec); err != nil {
 		t.Fatal(err)

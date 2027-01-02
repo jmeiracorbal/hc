@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmeiracorbal/hc/contract"
 	"github.com/jmeiracorbal/hc/internal/coco/manifest"
 	"github.com/jmeiracorbal/hc/internal/coco/registry"
 	"github.com/jmeiracorbal/hc/internal/coco/wasmhost"
@@ -73,7 +74,7 @@ func FromLocal(ctx context.Context, dir string, replace bool) (Result, error) {
 	if running == "" {
 		return Result{}, config.ErrCoreVersionUnset
 	}
-	if err := man.Validate(running, manifest.PlatformWASI); err != nil {
+	if err := man.Validate(running, contract.PlatformWASI); err != nil {
 		return Result{}, err
 	}
 	wasmSrc, err := ensureWasm(abs, man.ID)
@@ -121,7 +122,7 @@ func FromGitHub(ctx context.Context, ref string, replace bool) (Result, error) {
 	if running == "" {
 		return Result{}, config.ErrCoreVersionUnset
 	}
-	if err := man.Validate(running, manifest.PlatformWASI); err != nil {
+	if err := man.Validate(running, contract.PlatformWASI); err != nil {
 		return Result{}, err
 	}
 
@@ -161,8 +162,7 @@ func finalize(ctx context.Context, man *manifest.Manifest, manSrc, wasmSrc, vers
 		}
 	}
 
-	fixture := []byte("public class Probe {\n  public void run() {}\n}\n")
-	if err := wasmhost.Probe(ctx, wasmSrc, "Probe.java", fixture); err != nil {
+	if err := wasmhost.Probe(ctx, man.ID, man.Language, man.Extensions, man.Priority, wasmSrc); err != nil {
 		return Result{}, fmt.Errorf("abi probe: %w", err)
 	}
 

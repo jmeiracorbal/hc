@@ -2,7 +2,7 @@ id = "hc/test-mini"
 language = "minilang"
 extensions = [".mini"]
 priority = 1
-contract = "wasm/v1"
+contract = "wasm/v2"
 platforms = ["wasm32/wasi"]
 
 [hc-version]

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/jmeiracorbal/hc/contract"
 	"github.com/jmeiracorbal/hc/internal/coco/manifest"
 	"github.com/jmeiracorbal/hc/internal/coco/registry"
 	"github.com/jmeiracorbal/hc/internal/coco/wasmhost"
@@ -78,8 +79,8 @@ func LoadResolver(cache *Cache) (*Resolver, error) {
 		cache = NewCache(context.Background())
 	}
 	for _, rec := range recs {
-		if rec.Contract != ContractWASM {
-			return nil, fmt.Errorf("coco %s: unsupported contract %q", rec.ID, rec.Contract)
+		if rec.Contract != contract.WASM {
+			return nil, fmt.Errorf("coco %s: unsupported contract %q; install a %s release or uninstall the extension", rec.ID, rec.Contract, contract.WASM)
 		}
 		man, err := manifest.ParseFile(rec.ManifestPath)
 		if err != nil {

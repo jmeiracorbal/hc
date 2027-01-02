@@ -3,7 +3,7 @@ package coco
 import (
 	"testing"
 
-	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/contract"
 )
 
 type stubCoco struct {
@@ -16,8 +16,8 @@ func (s *stubCoco) ID() string           { return s.id }
 func (s *stubCoco) Language() string     { return s.lang }
 func (s *stubCoco) Extensions() []string { return s.exts }
 func (s *stubCoco) Priority() int        { return s.prio }
-func (s *stubCoco) Parse([]byte, string) (parsers.ParseResult, error) {
-	return parsers.ParseResult{}, nil
+func (s *stubCoco) Parse([]byte, string) (contract.ParseResult, error) {
+	return contract.ParseResult{}, nil
 }
 
 func TestResolvePriorityAndPin(t *testing.T) {

@@ -3,28 +3,27 @@ package store
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
-	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/contract"
 	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
-func sourceUpdate(path, hash, name string, refs ...parsers.Ref) FileUpdate {
-	return FileUpdate{
-		Path: path, SHA256: hash, Language: "python",
-		Parsed: parsers.ParseResult{
-			Symbols: []parsers.Symbol{{Name: name, Kind: "function", LineStart: 1, LineEnd: 3}},
-			Refs: refs,
-		},
-	}
+func sourceUpdate(path, hash, name string, refs ...contract.Ref) FileUpdate {
+	sym:=contract.Symbol{Name:name,Kind:"function",Range:contract.Range{LineStart:1,ColumnStart:1,LineEnd:3,ColumnEnd:2}}
+	for i:=range refs{refs[i].FromID=sym.LocalID()}
+	return FileUpdate{Path:path,SHA256:hash,Language:"python",Parsed:contract.ParseResult{
+		Version:contract.Version,Module:strings.TrimSuffix(path,".py"),Symbols:[]contract.Symbol{sym},Refs:refs,
+	}}
 }
 
 func TestApplyIndexRollsBackOnWriteFailure(t *testing.T) {
 	st := openTestStore(t)
 	initial := []FileUpdate{
-		sourceUpdate("caller.py", "old-caller", "caller", parsers.Ref{
-			Kind: parsers.RefCalls, FromName: "caller", ToName: "target", Line: 2,
-		}),
+		sourceUpdate("caller.py", "old-caller", "caller", contract.Ref{
+			Kind:contract.RefCalls,ToName:"target",Range:contract.Range{LineStart:2,ColumnStart:1,LineEnd:2,ColumnEnd:2},TargetKind:contract.TargetName,Expression:"target",
+		},contract.Ref{Kind:contract.RefImports,TargetKind:contract.TargetModule,ToName:"target",ToQualifier:"target",Expression:"from target import target",Range:contract.Range{LineStart:1,ColumnStart:1,LineEnd:1,ColumnEnd:2}}),
 		sourceUpdate("target.py", "old-target", "target"),
 	}
 	if err := st.ApplyIndex(IndexSnapshot{}, initial, nil); err != nil {
@@ -50,8 +49,8 @@ func TestApplyIndexRollsBackOnWriteFailure(t *testing.T) {
 				}
 			}()
 			updates := []FileUpdate{
-				sourceUpdate("caller.py", "new-caller", "replacement", parsers.Ref{
-					Kind: parsers.RefCalls, FromName: "replacement", ToName: "rejected", Line: 2,
+				sourceUpdate("caller.py", "new-caller", "replacement", contract.Ref{
+					Kind:contract.RefCalls,ToName:"rejected",Range:contract.Range{LineStart:2,ColumnStart:1,LineEnd:2,ColumnEnd:2},TargetKind:contract.TargetName,Expression:"rejected",
 				}),
 				sourceUpdate("new.py", "new-hash", "rejected"),
 			}
@@ -151,8 +150,8 @@ func TestApplyIndexRejectsStaleScanAfterSameHashPublication(t *testing.T) {
 
 func TestApplyIndexRejectsInvalidReference(t *testing.T) {
 	st := openTestStore(t)
-	update := sourceUpdate("a.py", "hash", "caller", parsers.Ref{
-		Kind: "invalid", ToName: "target", Line: 2,
+	update := sourceUpdate("a.py", "hash", "caller", contract.Ref{
+		Kind:"invalid",ToName:"target",Range:contract.Range{LineStart:2,ColumnStart:1,LineEnd:2,ColumnEnd:2},TargetKind:contract.TargetName,Expression:"target",
 	})
 	if err := st.ApplyIndex(IndexSnapshot{}, []FileUpdate{update}, nil); err == nil {
 		t.Fatal("expected invalid reference error")

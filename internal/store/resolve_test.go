@@ -4,29 +4,29 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/jmeiracorbal/hc/internal/parsers"
+	"github.com/jmeiracorbal/hc/contract"
 	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
-func TestResolveAllEdges_SameFilePreference(t *testing.T) {
+func TestResolveAllEdges_LocalModuleIdentity(t *testing.T) {
 	st := openTestWriter(t)
 
-	fileA, err := st.upsertFile("a.py", "sha-a", "python")
+	fileA, err := st.upsertFile("a.py", "sha-a", "python", "a.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileB, err := st.upsertFile("b.py", "sha-b", "python")
+	fileB, err := st.upsertFile("b.py", "sha-b", "python", "b.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(fileA, []parsers.Symbol{
-		{Name: "caller", Kind: "function", LineStart: 1, LineEnd: 3},
-		{Name: "normalize", Kind: "function", LineStart: 5, LineEnd: 6},
+	if err := st.insertSymbols(fileA, []contract.Symbol{
+		{Name: "caller", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:3,ColumnEnd:2}},
+		{Name: "normalize", Kind: "function", Range: contract.Range{LineStart:5,ColumnStart:1,LineEnd:6,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(fileB, []parsers.Symbol{
-		{Name: "normalize", Kind: "function", LineStart: 1, LineEnd: 2},
+	if err := st.insertSymbols(fileB, []contract.Symbol{
+		{Name: "normalize", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:2,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestResolveAllEdges_SameFilePreference(t *testing.T) {
 		FromSymbolID: sql.NullInt64{Int64: callerID, Valid: true},
 		ToName:       "normalize",
 		FromFileID:   fileA,
-		Line:         2,
+		Line:2, ColumnStart:1, LineEnd:2, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -78,33 +78,33 @@ func TestResolveAllEdges_SameFilePreference(t *testing.T) {
 	}
 }
 
-func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
+func TestResolveAllEdges_UnrelatedModules(t *testing.T) {
 	st := openTestWriter(t)
 
-	fileA, err := st.upsertFile("a.py", "sha-a", "python")
+	fileA, err := st.upsertFile("a.py", "sha-a", "python", "a.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileB, err := st.upsertFile("b.py", "sha-b", "python")
+	fileB, err := st.upsertFile("b.py", "sha-b", "python", "b.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileC, err := st.upsertFile("c.py", "sha-c", "python")
+	fileC, err := st.upsertFile("c.py", "sha-c", "python", "c.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(fileA, []parsers.Symbol{
-		{Name: "foo", Kind: "function", LineStart: 1, LineEnd: 2},
+	if err := st.insertSymbols(fileA, []contract.Symbol{
+		{Name: "foo", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:2,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(fileB, []parsers.Symbol{
-		{Name: "foo", Kind: "function", LineStart: 1, LineEnd: 2},
+	if err := st.insertSymbols(fileB, []contract.Symbol{
+		{Name: "foo", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:2,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(fileC, []parsers.Symbol{
-		{Name: "caller", Kind: "function", LineStart: 1, LineEnd: 3},
+	if err := st.insertSymbols(fileC, []contract.Symbol{
+		{Name: "caller", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:3,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
 		FromSymbolID: sql.NullInt64{Int64: symsC[0].ID, Valid: true},
 		ToName:       "foo",
 		FromFileID:   fileC,
-		Line:         2,
+		Line:2, ColumnStart:1, LineEnd:2, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,23 +137,23 @@ func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
 		t.Fatal(err)
 	}
 	if toID.Valid {
-		t.Fatalf("to_symbol_id=%d; want NULL (ambiguous project-wide)", toID.Int64)
+		t.Fatalf("to_symbol_id=%d; want NULL (unrelated modules)", toID.Int64)
 	}
 }
 
 func TestResolveAllEdges_QualifierDisambiguates(t *testing.T) {
 	st := openTestWriter(t)
 
-	fileID, err := st.upsertFile("ab.py", "sha-ab", "python")
+	fileID, err := st.upsertFile("ab.py", "sha-ab", "python", "ab.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(fileID, []parsers.Symbol{
-		{Name: "A", Kind: "class", LineStart: 1, LineEnd: 8},
-		{Name: "run", Kind: "method", LineStart: 2, LineEnd: 3, ParentName: "A"},
-		{Name: "m", Kind: "method", LineStart: 4, LineEnd: 6, ParentName: "A"},
-		{Name: "B", Kind: "class", LineStart: 9, LineEnd: 12},
-		{Name: "run", Kind: "method", LineStart: 10, LineEnd: 11, ParentName: "B"},
+	if err := st.insertSymbols(fileID, []contract.Symbol{
+		{Name: "A", Kind: "class", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:8,ColumnEnd:2}},
+		{Name: "run", Kind: "method", Range: contract.Range{LineStart:2,ColumnStart:1,LineEnd:3,ColumnEnd:2}, Receiver: "A"},
+		{Name: "m", Kind: "method", Range: contract.Range{LineStart:4,ColumnStart:1,LineEnd:6,ColumnEnd:2}, Receiver: "A"},
+		{Name: "B", Kind: "class", Range: contract.Range{LineStart:9,ColumnStart:1,LineEnd:12,ColumnEnd:2}},
+		{Name: "run", Kind: "method", Range: contract.Range{LineStart:10,ColumnStart:1,LineEnd:11,ColumnEnd:2}, Receiver: "B"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestResolveAllEdges_QualifierDisambiguates(t *testing.T) {
 		ToName:       "run",
 		ToQualifier:  "A",
 		FromFileID:   fileID,
-		Line:         5,
+		Line:5, ColumnStart:1, LineEnd:5, ColumnEnd:2, TargetKind:contract.TargetReceiver, Expression:"test call",
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -211,16 +211,16 @@ func TestResolveAllEdges_QualifierDisambiguates(t *testing.T) {
 func TestResolveAllEdges_AmbiguousBareNameNULL(t *testing.T) {
 	st := openTestWriter(t)
 
-	fileID, err := st.upsertFile("ab.py", "sha-ab", "python")
+	fileID, err := st.upsertFile("ab.py", "sha-ab", "python", "ab.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(fileID, []parsers.Symbol{
-		{Name: "A", Kind: "class", LineStart: 1, LineEnd: 4},
-		{Name: "run", Kind: "method", LineStart: 2, LineEnd: 3, ParentName: "A"},
-		{Name: "B", Kind: "class", LineStart: 5, LineEnd: 8},
-		{Name: "run", Kind: "method", LineStart: 6, LineEnd: 7, ParentName: "B"},
-		{Name: "caller", Kind: "function", LineStart: 9, LineEnd: 11},
+	if err := st.insertSymbols(fileID, []contract.Symbol{
+		{Name: "A", Kind: "class", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:4,ColumnEnd:2}},
+		{Name: "run", Kind: "method", Range: contract.Range{LineStart:2,ColumnStart:1,LineEnd:3,ColumnEnd:2}, Receiver: "A"},
+		{Name: "B", Kind: "class", Range: contract.Range{LineStart:5,ColumnStart:1,LineEnd:8,ColumnEnd:2}},
+		{Name: "run", Kind: "method", Range: contract.Range{LineStart:6,ColumnStart:1,LineEnd:7,ColumnEnd:2}, Receiver: "B"},
+		{Name: "caller", Kind: "function", Range: contract.Range{LineStart:9,ColumnStart:1,LineEnd:11,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestResolveAllEdges_AmbiguousBareNameNULL(t *testing.T) {
 		FromSymbolID: sql.NullInt64{Int64: callerID, Valid: true},
 		ToName:       "run",
 		FromFileID:   fileID,
-		Line:         10,
+		Line:10, ColumnStart:1, LineEnd:10, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -269,22 +269,22 @@ func TestResolveAllEdges_AmbiguousBareNameNULL(t *testing.T) {
 func TestStats_CallsByLanguage(t *testing.T) {
 	st := openTestWriter(t)
 
-	pyFile, err := st.upsertFile("a.py", "sha-py", "python")
+	pyFile, err := st.upsertFile("a.py", "sha-py", "python", "a.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	goFile, err := st.upsertFile("a.go", "sha-go", "go")
+	goFile, err := st.upsertFile("a.go", "sha-go", "go", "a.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(pyFile, []parsers.Symbol{
-		{Name: "py_fn", Kind: "function", LineStart: 1, LineEnd: 2},
-		{Name: "target", Kind: "function", LineStart: 3, LineEnd: 4},
+	if err := st.insertSymbols(pyFile, []contract.Symbol{
+		{Name: "py_fn", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:2,ColumnEnd:2}},
+		{Name: "target", Kind: "function", Range: contract.Range{LineStart:3,ColumnStart:1,LineEnd:4,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.insertSymbols(goFile, []parsers.Symbol{
-		{Name: "GoFn", Kind: "function", LineStart: 1, LineEnd: 2},
+	if err := st.insertSymbols(goFile, []contract.Symbol{
+		{Name: "GoFn", Kind: "function", Range: contract.Range{LineStart:1,ColumnStart:1,LineEnd:2,ColumnEnd:2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -309,15 +309,15 @@ func TestStats_CallsByLanguage(t *testing.T) {
 	if err := st.insertEdges([]EdgeInput{
 		{
 			Kind: EdgeCalls, FromSymbolID: sql.NullInt64{Int64: pyCaller, Valid: true},
-			ToName: "target", FromFileID: pyFile, Line: 1,
+			ToName: "target", FromFileID: pyFile, Line:1, ColumnStart:1, LineEnd:1, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
 		},
 		{
 			Kind: EdgeCalls, FromSymbolID: sql.NullInt64{Int64: pyCaller, Valid: true},
-			ToName: "missing", FromFileID: pyFile, Line: 2,
+			ToName: "missing", FromFileID: pyFile, Line:2, ColumnStart:1, LineEnd:2, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
 		},
 		{
 			Kind: EdgeCalls, FromSymbolID: sql.NullInt64{Int64: symsGo[0].ID, Valid: true},
-			ToName: "nowhere", FromFileID: goFile, Line: 1,
+			ToName: "nowhere", FromFileID: goFile, Line:1, ColumnStart:1, LineEnd:1, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
 		},
 	}); err != nil {
 		t.Fatal(err)

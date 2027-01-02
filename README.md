@@ -48,7 +48,7 @@ Source files  ──tree-sitter / coco──►  SQLite + FTS5  ──►  CLI (
 2. **`hc init`**: writes marker `.hc`, enrolls the project in the shared index, indexes the tree, registers MCP, ensures hooks.
 3. **Query CLI / MCP**: returns symbols, call graph, and file/package outlines, not whole files.
 4. **Hooks**: with `.hc` present, PreToolUse suggests `hc_*` instead of blind `Read`/`Grep`; PostToolUse runs `hc update` after edits.
-5. **Cocos** (optional): install language packs (`hc coco install …`); the indexer loads them via wazero (`wasm/v1`).
+5. **Cocos** (optional): install language packs (`hc coco install …`); the indexer loads them via wazero (`wasm/v2`).
 
 ## Benchmark
 
@@ -152,7 +152,7 @@ hc index [PATH]          Index PATH (default: cwd); --force reindexes all
 hc update [PATH]         Re-index only changed files (SHA-256 diff) + prune deleted
 hc status [PATH]         Index stats: files, symbols, edges, calls resolved
 hc query <TEXT>          FTS5 trigram search on name, signature, docstring
-hc symbol <NAME>         Exact name lookup, then prefix fallback
+hc symbol <NAME>         Symbol discovery (exact name, then prefix); lists identities for homonyms
 hc file-context <PATH>   All symbols in PATH (~97% savings vs cat)
 hc package <DIR>         Directory outline with fan-in and Read range hints
 hc explore <NAME>        Callers, callees, containment, fan-in/out
@@ -200,7 +200,7 @@ Open never auto-migrates a non-empty DB on its own (fail-fast `ErrMigrationsPend
 | JavaScript | tree-sitter-javascript |
 | TypeScript / TSX | tree-sitter-typescript |
 
-### Language cocos (wasm/v1)
+### Language cocos (wasm/v2)
 
 Cocos are **separate GitHub repos** (not vendored inside `hc`). Anyone can publish a language pack; the core only hosts the contract, install CLI, and wazero runtime.
 
@@ -213,7 +213,7 @@ hc coco list
 hc coco uninstall hc/java
 ```
 
-**Official reference packs** (sibling checkouts / own repos; regex-based starters, not full tree-sitter):
+**Reference pack repositories** (require a wasm/v2-compatible release before installation):
 
 | Coco id | Extensions | Typical repo name |
 |---|---|---|
@@ -227,9 +227,10 @@ hc coco install --local ../official-cocos/hc-java-coco --replace
 
 **Contract (writing a coco)**
 
-1. Root `coco.toml`: `id`, `language`, `extensions`, `priority`, `contract = "wasm/v1"`, `platforms = ["wasm32/wasi"]`, and `[hc-version]`.
+1. Root `coco.toml`: `id`, `language`, `extensions`, `priority`, `contract = "wasm/v2"`, `platforms = ["wasm32/wasi"]`, and `[hc-version]`.
 2. Wasm module (`wasm32/wasi`) exporting `coco_abi_version`, `coco_alloc`, `coco_free`, `coco_parse`.
-3. GitHub Release assets: `{name}-wasm32-wasi.wasm` (from id suffix, e.g. `java-wasm32-wasi.wasm`) + `coco.toml`.
+3. Use the shared [Go contract](contract/contract.go) or its JSON representation: version 2, a source module, exact one-based byte-column ranges, lexical declaration IDs, and explicit syntactic or unknown call targets. Return the contract directly; wasm/v1 packs must be updated, not adapted.
+4. GitHub Release assets: `{name}-wasm32-wasi.wasm` (from id suffix, e.g. `java-wasm32-wasi.wasm`) + `coco.toml`.
 
 Go build tip (reactor + `//go:wasmexport`):
 
@@ -251,11 +252,11 @@ Flavors (e.g. `java` vs `java-springboot`) are separate coco ids with different 
 
 **SQLite + FTS5, not a vector database**: deterministic results, zero infrastructure. One shared file for all enrolled projects; each project opts in with `.hc`.
 
-**tree-sitter for built-ins**: symbol and call extraction is grammar-aware. Call edges resolve with a precision ladder (qualifier → same-file → project).
+**tree-sitter for built-ins**: symbol and call extraction is grammar-aware. Graph commands accept an exact name or a canonical identity printed by `hc symbol` for homonymous declarations; ambiguous names are rejected. Calls are resolved using lexical declaration identities and explicit module imports. Unresolved or ambiguous occurrences are retained separately from confirmed graph relationships. Python imports are interpreted relative to the project root or an explicit relative package; Go import paths come from the nearest declared go.mod. JavaScript and TypeScript relative imports require an exact indexed file path; dynamic bindings and unsupported module conventions are not guessed.
 
 **Single Go binary**: `hc` is CLI + MCP server. No Python runtime. Distributed via GitHub Releases + `install.sh`. Extra languages load as wasm cocos (wazero), not linked into the binary.
 
-**Modular cocos**: built-ins stay in-process; external packs use a prunesh-style install/registry UX with a `wasm/v1` ABI suited to per-file indexing.
+**Modular cocos**: built-ins stay in-process; external packs use a prunesh-style install/registry UX with a `wasm/v2` ABI suited to per-file indexing.
 
 **Auto-recovery on upgrade**: installing a new binary re-runs safe `doctor --fix` on that binary so schema bumps are not a manual user step. Agents use the `hc-doctor` skill the same way.
 
@@ -263,7 +264,7 @@ Flavors (e.g. `java` vs `java-springboot`) are separate coco ids with different 
 
 **Incremental by default**: `hc update` re-indexes only files whose SHA-256 has changed and prunes deleted files. Full re-index with `hc index --force`.
 
-**Forward-only schema**: migrations apply forward; backups are automatic; restore via `--restore-backup`. The atomic-index schema migration invalidates the previously derived index while preserving enrolled projects and installed cocos. The next `hc update` rebuilds the project index.
+**Forward-only schema**: migrations apply forward; backups are automatic; restore via `--restore-backup`. The atomic-index schema migration invalidates the previously derived index while preserving enrolled projects and installed cocos. The next `hc update` rebuilds the project index. The canonical-contract schema also invalidates derived data without changing enrollment or installed extension records. Upgrade or uninstall wasm/v1 extensions before indexing.
 
 ## Development
 

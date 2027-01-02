@@ -6,21 +6,15 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/jmeiracorbal/hc/contract"
 	"github.com/BurntSushi/toml"
 	"golang.org/x/mod/semver"
 )
 
 const FileName = "coco.toml"
 
-// ContractWASM is the only external coco transport in v1.
-const ContractWASM = "wasm/v1"
-
-// PlatformWASI is the release platform for wasm cocos.
-const PlatformWASI = "wasm32/wasi"
-
 var idRegex = regexp.MustCompile(`^[a-z0-9_-]+/[a-z0-9_-]+$`)
 
-var availableContracts = []string{ContractWASM}
 
 // Manifest is the required coco.toml schema.
 type Manifest struct {
@@ -76,8 +70,8 @@ func (m *Manifest) Validate(runningHC, platform string) error {
 			return fmt.Errorf("extensions must not contain empty values")
 		}
 	}
-	if !contractSupported(m.Contract) {
-		return fmt.Errorf("unsupported contract %q (supported: %s)", m.Contract, strings.Join(availableContracts, ", "))
+	if m.Contract != contract.WASM {
+		return fmt.Errorf("unsupported contract %q (supported: %s)", m.Contract, contract.WASM)
 	}
 	if !semver.IsValid(normalizeSemver(m.HCVersion.Version)) {
 		return fmt.Errorf("hc-version.version %q is not valid semver", m.HCVersion.Version)
@@ -110,14 +104,7 @@ func (m *Manifest) validateHCVersion(running string) error {
 	return nil
 }
 
-func contractSupported(c string) bool {
-	for _, v := range availableContracts {
-		if v == c {
-			return true
-		}
-	}
-	return false
-}
+
 
 func platformListed(platforms []string, platform string) bool {
 	for _, p := range platforms {

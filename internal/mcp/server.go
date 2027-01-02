@@ -114,7 +114,7 @@ func Run() error {
 
 	s.AddTool(mcpgo.NewTool("hc_explore",
 		mcpgo.WithDescription("Structural neighborhood: callers, callees, containment, imports, fan-in/out. Requires .hc."),
-		mcpgo.WithString("name", mcpgo.Required(), mcpgo.Description("Symbol name")),
+		mcpgo.WithString("name", mcpgo.Required(), mcpgo.Description("Exact symbol name or canonical identity")),
 	), func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		return withStore(func(st *store.Store, _ string) (*mcpgo.CallToolResult, error) {
 			name, err := req.RequireString("name")
@@ -134,8 +134,8 @@ func Run() error {
 	})
 
 	s.AddTool(mcpgo.NewTool("hc_impact",
-		mcpgo.WithDescription("Blast radius: direct callers and files that import this symbol's file. Requires .hc."),
-		mcpgo.WithString("name", mcpgo.Required(), mcpgo.Description("Symbol name")),
+		mcpgo.WithDescription("Blast radius: direct callers and files that import this symbol's module. Requires .hc."),
+		mcpgo.WithString("name", mcpgo.Required(), mcpgo.Description("Exact symbol name or canonical identity")),
 	), func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		return withStore(func(st *store.Store, _ string) (*mcpgo.CallToolResult, error) {
 			name, err := req.RequireString("name")
@@ -152,8 +152,8 @@ func Run() error {
 
 	s.AddTool(mcpgo.NewTool("hc_path",
 		mcpgo.WithDescription("Call path between two symbols (BFS, max depth 6). Requires .hc."),
-		mcpgo.WithString("from", mcpgo.Required(), mcpgo.Description("Start symbol name")),
-		mcpgo.WithString("to", mcpgo.Required(), mcpgo.Description("End symbol name")),
+		mcpgo.WithString("from", mcpgo.Required(), mcpgo.Description("Start symbol name or canonical identity")),
+		mcpgo.WithString("to", mcpgo.Required(), mcpgo.Description("End symbol name or canonical identity")),
 	), func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		return withStore(func(st *store.Store, _ string) (*mcpgo.CallToolResult, error) {
 			from, err := req.RequireString("from")

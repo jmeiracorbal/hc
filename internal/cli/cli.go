@@ -240,7 +240,7 @@ func cmdSymbol() *cobra.Command {
 
 func cmdExplore() *cobra.Command {
 	return &cobra.Command{
-		Use:   "explore <NAME>",
+		Use:   "explore <NAME|IDENTITY>",
 		Short: "Structural neighborhood: callers, callees, containment, fan-in/out",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -269,7 +269,7 @@ func cmdExplore() *cobra.Command {
 
 func cmdImpact() *cobra.Command {
 	return &cobra.Command{
-		Use:   "impact <NAME>",
+		Use:   "impact <NAME|IDENTITY>",
 		Short: "Blast radius: direct callers and file importers",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -295,7 +295,7 @@ func cmdImpact() *cobra.Command {
 func cmdPath() *cobra.Command {
 	return &cobra.Command{
 		Use:   "path <FROM> <TO>",
-		Short: "Call path between two symbols (BFS, max depth 6)",
+		Short: "Call path between exact names or canonical identities (BFS, max depth 6)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, err := os.Getwd()

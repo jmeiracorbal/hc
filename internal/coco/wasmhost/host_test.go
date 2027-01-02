@@ -30,7 +30,7 @@ func TestMiniCocoParse(t *testing.T) {
 	}
 	defer mod.Close(ctx)
 
-	res, err := coco.ParseAndValidate(mod, []byte("anything"), "probe.mini")
+	res, err := coco.ParseAndValidate(mod, []byte("public class Probe {\n  public void run() {}\n}\n"), "probe.mini")
 	if err != nil {
 		t.Fatal(err)
 	}
