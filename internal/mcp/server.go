@@ -134,7 +134,7 @@ func Run() error {
 	})
 
 	s.AddTool(mcpgo.NewTool("hc_impact",
-		mcpgo.WithDescription("Blast radius: direct callers and files that import this symbol's file. Requires .hc."),
+		mcpgo.WithDescription("Blast radius: direct callers and files that import this symbol's module. Requires .hc."),
 		mcpgo.WithString("name", mcpgo.Required(), mcpgo.Description("Exact symbol name or canonical identity")),
 	), func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		return withStore(func(st *store.Store, _ string) (*mcpgo.CallToolResult, error) {

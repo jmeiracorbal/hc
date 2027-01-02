@@ -684,10 +684,12 @@ func TestCanonicalIdentityPreservesHomonymsAndCallSites(t *testing.T) {
 	}
 	if row,err:=st.Explore("ru");err!=nil||row!=nil{t.Fatalf("prefix selected graph endpoint: %v %v",row,err)}
 	for _,row:=range rows {
-		names,err:=st.CalleeNames(row.ID,10)
+		calls,err:=st.CallOccurrences(row.ID,10)
 		if err!=nil{t.Fatal(err)}
-		want:="first";if row.ParentName=="B"{want="second"}
-		if len(names)!=1||names[0]!=want{t.Fatalf("%s names=%v",row.ParentName,names)}
+		want,count:="first",2;if row.ParentName=="B"{want,count="second",1}
+		if len(calls)!=count{t.Fatalf("%s calls=%v",row.ParentName,calls)}
+		for _,c:=range calls {if c.SymbolName!=want||c.Resolution!="unresolved"{t.Fatalf("call=%+v",c)}}
+		if count==2&&calls[0].Column==calls[1].Column{t.Fatal("same-line call sites collapsed")}
 	}
 	stats,err:=st.Stats()
 	if err!=nil||stats.CallsTotal!=3{t.Fatalf("stats=%+v err=%v",stats,err)}
@@ -732,6 +734,7 @@ func TestExplicitModuleBindingsAndResolutionStates(t *testing.T) {
 	entry,err:=st.Explore("entry")
 	if err!=nil||entry==nil{t.Fatalf("entry=%+v err=%v",entry,err)}
 	if entry.FanOut!=2||len(entry.Callees)!=4{t.Fatalf("entry=%+v",entry)}
+	if entry.Callees[0].SymbolName!="work"||entry.Callees[1].SymbolName!="work"||entry.Callees[0].CanonicalID==entry.Callees[1].CanonicalID{t.Fatalf("canonical call targets=%+v",entry.Callees)}
 	rows,err:=st.LookupSymbol("work")
 	if err!=nil||len(rows)!=2{t.Fatalf("work=%+v %v",rows,err)}
 	for _,row:=range rows {

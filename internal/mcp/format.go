@@ -37,7 +37,7 @@ func FormatSearch(query string, results []store.SymbolRow) string {
 type SymbolEnrichment struct {
 	FanIn   int
 	Callers []store.EdgeLocus
-	Callees []string
+	Callees []store.EdgeLocus
 }
 
 func FormatSymbol(name string, results []store.SymbolRow, enrich []SymbolEnrichment) string {
@@ -74,7 +74,8 @@ func FormatSymbol(name string, results []store.SymbolRow, enrich []SymbolEnrichm
 				writeLoci(&b, e.Callers, listCap)
 			}
 			if len(e.Callees) > 0 {
-				fmt.Fprintf(&b, "  callees: %s\n", strings.Join(truncateNames(e.Callees, listCap), ", "))
+				b.WriteString("  call sites:\n")
+				writeLoci(&b,e.Callees,listCap)
 			}
 		}
 	}
@@ -117,7 +118,8 @@ func FormatExplore(name string, data *store.ExploreResult) (string, error) {
 		writeLoci(&b, data.Callees, listCap)
 	}
 	if len(data.Imports) > 0 {
-		fmt.Fprintf(&b, "imports (file): %s\n", strings.Join(truncateNames(data.Imports, listCap), ", "))
+		b.WriteString("import occurrences (file):\n")
+		writeLoci(&b,data.Imports,listCap)
 	}
 	return strings.TrimRight(b.String(), "\n"), nil
 }
@@ -154,7 +156,7 @@ func FormatPath(from, to string, hops []store.PathHop) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "path %s → %s (%d hops):\n", from, to, len(hops))
 	for i, h := range hops {
-		fmt.Fprintf(&b, "  %d. %s @ %s:%d → %s\n", i+1, h.From.Name, h.From.Path, h.Line, h.To)
+		fmt.Fprintf(&b, "  %d. %s @ %s:%d:%d → %s\n", i+1, h.From.Name, h.From.Path, h.Line, h.Column, h.To)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -319,7 +321,7 @@ func FormatStatus(stats store.Stats, dbPath string) string {
 		for _, h := range stats.Hotspots {
 			loc := h.Name
 			if h.Path != "" {
-				loc = fmt.Sprintf("%s @ %s", h.Name, h.Path)
+				loc = fmt.Sprintf("%s @ %s:%d:%d", h.Name, h.Path,h.Line,h.Column)
 			}
 			fmt.Fprintf(&b, "\n  %s — %d", loc, h.FanIn)
 		}
@@ -346,7 +348,7 @@ func EnrichSymbols(st *store.Store, results []store.SymbolRow) ([]SymbolEnrichme
 		if err != nil {
 			return nil, err
 		}
-		callees, err := st.CalleeNames(r.ID, 10)
+		callees, err := st.CallOccurrences(r.ID, 10)
 		if err != nil {
 			return nil, err
 		}
@@ -371,7 +373,9 @@ func writeLoci(b *strings.Builder, loci []store.EdgeLocus, lim int) {
 		if e.Resolution != "" && e.Resolution != "resolved" {
 			name += " [" + e.Resolution + "]"
 		}
-		fmt.Fprintf(b, "  - %s @ %s:%d\n", name, e.Path, e.Line)
+		fmt.Fprintf(b, "  - %s @ %s:%d:%d", name, e.Path, e.Line, e.Column)
+		if e.DeclarationPath!="" {fmt.Fprintf(b," → %s",e.DeclarationPath)}
+		b.WriteByte('\n')
 	}
 	if more > 0 {
 		fmt.Fprintf(b, "  … +%d more\n", more)

@@ -303,13 +303,13 @@ func TestTwoProjectIsolation(t *testing.T) {
 	if rows, err := s1.SymbolsByFile(sym.FileID); err != nil || len(rows) != 0 {
 		t.Fatalf("cross-project file symbols=%v err=%v", rows, err)
 	}
-	if names, err := s1.CalleeNames(sym.ID, 10); err != nil || len(names) != 0 {
+	if names, err := s1.CallOccurrences(sym.ID, 10); err != nil || len(names) != 0 {
 		t.Fatalf("cross-project callees=%v err=%v", names, err)
 	}
 	if imports, err := s1.importsOfFile(sym.FileID); err != nil || len(imports) != 0 {
 		t.Fatalf("cross-project imports=%v err=%v", imports, err)
 	}
-	if names, err := s2.CalleeNames(sym.ID, 10); err != nil || len(names) != 1 || names[0] != "private_target" {
+	if names, err := s2.CallOccurrences(sym.ID, 10); err != nil || len(names) != 1 || names[0].SymbolName != "private_target" || names[0].Resolution!=contract.Unresolved {
 		t.Fatalf("own project callees=%v err=%v", names, err)
 	}
 	if hits, err := s1.FTSSearch("only_p2", 10); err != nil || len(hits) != 0 {

@@ -89,9 +89,10 @@ WHERE f.project_id = sqlc.arg(project_id) GROUP BY s.kind ORDER BY total DESC;
 SELECT indexed_at FROM files WHERE project_id = sqlc.arg(project_id) ORDER BY indexed_at DESC LIMIT 1;
 
 -- name: Hotspots :many
-SELECT ts.name AS to_name, tf.path, COUNT(*) AS fan_in
+SELECT ts.name AS to_name, tf.path, ts.canonical_id, ts.line_start, ts.column_start, COUNT(*) AS fan_in
 FROM edges e JOIN files ff ON ff.id = e.from_file_id
 JOIN symbols ts ON ts.id = e.to_symbol_id JOIN files tf ON tf.id = ts.file_id
 WHERE e.kind = sqlc.arg(kind) AND ff.project_id = sqlc.arg(project_id)
   AND e.to_symbol_id IS NOT NULL
-GROUP BY e.to_symbol_id, ts.name, tf.path ORDER BY fan_in DESC, ts.name LIMIT sqlc.arg(max_rows);
+GROUP BY e.to_symbol_id, ts.name, tf.path, ts.canonical_id, ts.line_start, ts.column_start
+ORDER BY fan_in DESC, ts.canonical_id LIMIT sqlc.arg(max_rows);

@@ -128,6 +128,9 @@ type LangCallStats struct {
 }
 
 type EdgeLocus struct {
+	CanonicalID string
+	DeclarationPath string
+	Column int
 	Resolution string
 	SymbolID   int64
 	SymbolName string
@@ -144,7 +147,7 @@ type ExploreResult struct {
 	Callees  []EdgeLocus
 	Parent   string
 	Children []string
-	Imports  []string
+	Imports  []EdgeLocus
 }
 
 type ImpactResult struct {
@@ -154,6 +157,8 @@ type ImpactResult struct {
 }
 
 type PathHop struct {
+	ToIdentity string
+	Column int
 	From SymbolRow
 	To   string
 	Line int
@@ -174,6 +179,8 @@ type Stats struct {
 }
 
 type Hotspot struct {
+	CanonicalID string
+	Line, Column int
 	Name  string
 	Path  string
 	FanIn int
@@ -592,7 +599,7 @@ func (s *projectQueries[T]) Hotspots(limit int) ([]Hotspot, error) {
 	}
 	var out []Hotspot
 	for _, r := range rows {
-		out = append(out, Hotspot{Name: r.ToName, Path: r.Path, FanIn: int(r.FanIn)})
+		out = append(out, Hotspot{CanonicalID:r.CanonicalID,Line:int(r.LineStart),Column:int(r.ColumnStart),Name:r.ToName,Path:r.Path,FanIn:int(r.FanIn)})
 	}
 	return out, nil
 }

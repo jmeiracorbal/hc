@@ -32,7 +32,7 @@ func (s *Store) Explore(name string) (*ExploreResult, error) {
 	}
 	out.FanIn = fanIn
 
-	callees, err := s.calleesOf(sym.ID)
+	callees, err := s.CallOccurrences(sym.ID, maxGraphList)
 	if err != nil {
 		return nil, err
 	}
@@ -92,11 +92,11 @@ func (s *Store) Path(fromName, toName string) ([]PathHop, error) {
 		cur:=queue[0]
 		queue=queue[1:]
 		if cur.depth>=6 { continue }
-		callees,err:=s.calleesOf(cur.sym.ID)
+		callees,err:=s.CallOccurrences(cur.sym.ID, maxGraphList)
 		if err!=nil {return nil,err}
 		for _,c:=range callees {
 			if c.SymbolID==0 {continue}
-			hop:=PathHop{From:cur.sym,To:c.SymbolName,Line:c.Line,Path:c.Path}
+			hop:=PathHop{From:cur.sym,To:c.SymbolName,ToIdentity:c.CanonicalID,Line:c.Line,Column:c.Column,Path:c.Path}
 			hops:=append(append([]PathHop{},cur.hops...),hop)
 			if c.SymbolID==target.ID {return hops,nil}
 			if _,ok:=seen[c.SymbolID];ok {continue}
@@ -138,25 +138,39 @@ func (s *Store) symbolByID(id int64) (*SymbolRow, error) {
 	return &row, nil
 }
 
-func (s *Store) calleesOf(fromSymbolID int64) ([]EdgeLocus, error) {
+// CallOccurrences returns call sites, including explicitly unverified references.
+func (s *Store) CallOccurrences(fromSymbolID int64, limit int) ([]EdgeLocus, error) {
+	if limit <= 0 {return nil,fmt.Errorf("limit must be > 0")}
 	if err := s.requireProject(); err != nil {
 		return nil, err
 	}
 	rows, err := s.queries().Callees(context.Background(), dbgen.CalleesParams{
-		Kind: EdgeCalls, SymbolID: sql.NullInt64{Int64: fromSymbolID, Valid: true}, ProjectID: s.projectID, MaxRows: maxGraphList,
+		Kind: EdgeCalls, SymbolID: sql.NullInt64{Int64: fromSymbolID, Valid: true}, ProjectID: s.projectID, MaxRows: int64(limit),
 	})
 	if err != nil {
 		return nil, err
 	}
 	var out []EdgeLocus
 	for _, r := range rows {
-		out = append(out, EdgeLocus{SymbolID: r.SymbolID.Int64, SymbolName: r.SymbolName, Path: r.Path, Line: int(r.Line), Kind: r.Kind.String, Resolution:r.Resolution})
+		name:=r.Expression
+		if r.Resolution==contract.Resolved {
+			if !r.SymbolID.Valid||!r.ResolvedName.Valid||!r.CanonicalID.Valid{return nil,fmt.Errorf("resolved call at %s:%d has no declaration",r.Path,r.Line)}
+			name=r.ResolvedName.String
+		}
+		out=append(out,EdgeLocus{SymbolID:r.SymbolID.Int64,SymbolName:name,CanonicalID:r.CanonicalID.String,
+			DeclarationPath:r.DeclarationPath.String,Path:r.Path,Line:int(r.Line),Column:int(r.ColumnStart),Kind:r.Kind.String,Resolution:r.Resolution})
 	}
 	return out, nil
 }
 
-func (s *Store) importsOfFile(fileID int64) ([]string, error) {
-	return s.queries().ImportsByFile(context.Background(), dbgen.ImportsByFileParams{Kind: EdgeImports, ProjectID: s.projectID, FileID: fileID, MaxRows: maxGraphList})
+func (s *Store) importsOfFile(fileID int64) ([]EdgeLocus, error) {
+	rows,err:=s.queries().ImportsByFile(context.Background(),dbgen.ImportsByFileParams{Kind:EdgeImports,ProjectID:s.projectID,FileID:fileID,MaxRows:maxGraphList})
+	if err!=nil{return nil,err}
+	var out []EdgeLocus
+	for _,r:=range rows {
+		out=append(out,EdgeLocus{SymbolName:r.ToName,CanonicalID:r.TargetModule.String,Path:r.Path,Line:int(r.Line),Column:int(r.ColumnStart),Kind:"import",Resolution:r.Resolution})
+	}
+	return out,nil
 }
 
 func (s *Store) importersOfModule(sym SymbolRow) ([]EdgeLocus, error) {
@@ -168,7 +182,7 @@ func (s *Store) importersOfModule(sym SymbolRow) ([]EdgeLocus, error) {
 	if err!=nil{return nil,err}
 	var out []EdgeLocus
 	for _,r:=range rows {
-		out=append(out,EdgeLocus{SymbolName:r.ToName,Path:r.Path,Line:int(r.Line),Kind:"import",Resolution:contract.Resolved})
+		out=append(out,EdgeLocus{SymbolName:r.ToName,CanonicalID:module,Path:r.Path,Line:int(r.Line),Column:int(r.ColumnStart),Kind:"import",Resolution:contract.Resolved})
 	}
 	return out,nil
 }
@@ -182,16 +196,6 @@ func (s *Store) FanInCount(sym SymbolRow) (int, error) {
 		Kind: EdgeCalls, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: sym.ID, Valid: true},
 	})
 	return int(n), err
-}
-
-// CalleeNames returns distinct callee names for a symbol (for hc_symbol enrichment).
-func (s *Store) CalleeNames(symbolID int64, limit int) ([]string, error) {
-	if limit <= 0 {
-		return nil, fmt.Errorf("limit must be > 0")
-	}
-	return s.queries().EdgeNamesBySymbol(context.Background(), dbgen.EdgeNamesBySymbolParams{
-		Kind: EdgeCalls, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: symbolID, Valid: true}, MaxRows: int64(limit),
-	})
 }
 
 // TopCallers returns up to limit caller loci for symbol enrichment.
@@ -211,7 +215,7 @@ func (s *Store) TopCallers(sym SymbolRow, limit int) ([]EdgeLocus, error) {
 	}
 	var out []EdgeLocus
 	for _, r := range rows {
-		out = append(out, EdgeLocus{SymbolID: r.SymbolID.Int64, SymbolName: r.SymbolName.String, Path: r.Path, Line: int(r.Line), Kind: r.Kind.String})
+		out = append(out, EdgeLocus{SymbolID: r.SymbolID.Int64, SymbolName: r.SymbolName.String, CanonicalID:r.CanonicalID.String, Path: r.Path, Line: int(r.Line),Column:int(r.ColumnStart), Kind: r.Kind.String,Resolution:contract.Resolved})
 	}
 	return out, nil
 }
