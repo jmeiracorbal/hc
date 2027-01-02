@@ -133,6 +133,20 @@ func ValidateParseResult(r ParseResult) error {
 			from, ok := symbols[ref.FromID]
 			if !ok || !from.Range.contains(ref.Range) { return fmt.Errorf("ref[%d]: invalid source declaration", i) }
 		}
+		if ref.Kind != RefContains {
+			for id, declaration := range symbols {
+				if declaration.Kind == "import" || !declaration.Range.contains(ref.Range) {
+					continue
+				}
+				if ref.FromID == "" {
+					return fmt.Errorf("ref[%d]: missing source declaration", i)
+				}
+				from := symbols[ref.FromID]
+				if id != ref.FromID && from.Range != declaration.Range && from.Range.contains(declaration.Range) {
+					return fmt.Errorf("ref[%d]: source declaration is not the innermost scope", i)
+				}
+			}
+		}
 		switch ref.Kind {
 		case RefCalls:
 			if (ref.TargetKind != TargetName && ref.TargetKind != TargetUnknown) || ref.TargetID != "" || ref.Alias != "" {

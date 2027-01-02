@@ -3,7 +3,7 @@ SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s
 ORDER BY s.kind, f.path, s.line_start LIMIT 20;
 
 -- name: GraphSymbol :many
-SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end, s.parent_identity, s.receiver, f.module FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND s.name = sqlc.arg(name) AND s.kind <> 'import'
+SELECT s.id, s.file_id, s.name, s.kind, s.line_start, s.line_end, s.signature, s.docstring, s.parent_name, f.path, f.language, s.canonical_id, s.column_start, s.column_end, s.parent_identity, s.receiver, f.module FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.project_id = sqlc.arg(project_id) AND (s.name = sqlc.arg(selector) OR s.canonical_id = sqlc.arg(selector)) AND s.kind <> 'import'
 ORDER BY s.kind, f.path, s.line_start LIMIT 2;
 
 -- name: LookupPrefix :many

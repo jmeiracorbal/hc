@@ -45,7 +45,7 @@ func (s *Store) PackageOutline(dir string) (*PackageOutline, error) {
 	files := map[string]struct{}{}
 	out := &PackageOutline{Dir: dir, Entries: make([]PackageEntry, 0, len(rows))}
 	for _, r := range rows {
-		sym := symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module)
+		sym := symbolRow(dbgen.SymbolsByFileRow(r))
 		files[sym.Path] = struct{}{}
 		fanIn, err := s.FanInCount(sym)
 		if err != nil {

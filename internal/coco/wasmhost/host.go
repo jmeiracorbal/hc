@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/tetratelabs/wazero"
@@ -79,16 +80,11 @@ func Load(ctx context.Context, id, language string, exts []string, priority int,
 	return m, nil
 }
 
-// Probe loads wasm, checks ABI, runs parse on fixture, then closes.
-func Probe(ctx context.Context, wasmPath, fixturePath string, fixtureSource []byte) error {
-	m, err := Load(ctx, "probe/tmp", "probe", []string{".probe"}, 0, wasmPath)
-	if err != nil {
-		return err
-	}
-	defer m.Close(ctx)
-	result, err := m.Parse(fixtureSource, fixturePath)
-	if err != nil { return err }
-	return contract.ValidateSource(result, fixtureSource)
+// Probe verifies the declared ABI without assuming the guest's source language.
+func Probe(ctx context.Context, id, language string, extensions []string, priority int, wasmPath string) error {
+	m, err := Load(ctx, id, language, extensions, priority, wasmPath)
+	if err != nil {return err}
+	return m.Close(ctx)
 }
 
 func (m *Module) ID() string           { return m.id }
@@ -97,22 +93,28 @@ func (m *Module) Extensions() []string { return append([]string(nil), m.exts...)
 func (m *Module) Priority() int        { return m.priority }
 
 func (m *Module) checkABI() error {
-	fn := m.mod.ExportedFunction("coco_abi_version")
-	if fn == nil {
-		return fmt.Errorf("missing export coco_abi_version")
+	i32,i64:=api.ValueTypeI32,api.ValueTypeI64
+	exports:=[]struct{
+		name string
+		params,results []api.ValueType
+	}{
+		{"coco_abi_version",nil,[]api.ValueType{i32}},
+		{"coco_alloc",[]api.ValueType{i32},[]api.ValueType{i32}},
+		{"coco_free",[]api.ValueType{i32,i32},nil},
+		{"coco_parse",[]api.ValueType{i32,i32,i32,i32},[]api.ValueType{i64}},
 	}
-	for _, name := range []string{"coco_alloc", "coco_free", "coco_parse"} {
-		if m.mod.ExportedFunction(name) == nil {
-			return fmt.Errorf("missing export %s", name)
+	for _, spec:=range exports {
+		fn:=m.mod.ExportedFunction(spec.name)
+		if fn==nil {return fmt.Errorf("missing export %s",spec.name)}
+		def:=fn.Definition()
+		if !slices.Equal(def.ParamTypes(),spec.params)||!slices.Equal(def.ResultTypes(),spec.results) {
+			return fmt.Errorf("invalid ABI signature for %s",spec.name)
 		}
 	}
-	res, err := fn.Call(m.ctx)
-	if err != nil {
-		return err
-	}
-	if len(res) != 1 || int32(res[0]) != contract.Version {
-		return fmt.Errorf("coco_abi_version: want %d", contract.Version)
-	}
+	if m.mod.Memory()==nil {return fmt.Errorf("missing WASM memory")}
+	res,err:=m.mod.ExportedFunction("coco_abi_version").Call(m.ctx)
+	if err!=nil{return err}
+	if len(res)!=1||int32(res[0])!=contract.Version{return fmt.Errorf("coco_abi_version: want %d",contract.Version)}
 	return nil
 }
 

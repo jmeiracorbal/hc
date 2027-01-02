@@ -262,7 +262,7 @@ func TestTwoProjectIsolation(t *testing.T) {
 			},
 			Refs: []contract.Ref{
 				{Kind:contract.RefCalls,FromID:(contract.Symbol{Name:"only_p2",Kind:"function",Range:contract.Range{LineStart:1,ColumnStart:1,LineEnd:3,ColumnEnd:2}}).LocalID(),ToName:"private_target",Range:contract.Range{LineStart:2,ColumnStart:1,LineEnd:2,ColumnEnd:2},TargetKind:contract.TargetName,Expression:"private_target"},
-				{Kind:contract.RefImports,ToName:"private_module",Range:contract.Range{LineStart:1,ColumnStart:1,LineEnd:1,ColumnEnd:2},TargetKind:contract.TargetModule,Expression:"private_module"},
+				{Kind:contract.RefImports,ToName:"private_module",Range:contract.Range{LineStart:4,ColumnStart:1,LineEnd:4,ColumnEnd:2},TargetKind:contract.TargetModule,Expression:"private_module"},
 			},
 		},
 	}}, nil); err != nil {
@@ -299,6 +299,7 @@ func TestTwoProjectIsolation(t *testing.T) {
 		t.Fatalf("p2 lookup=%+v", hit2)
 	}
 	sym := hit2[0]
+	if hit,err:=s1.Explore(sym.CanonicalID);err!=nil||hit!=nil{t.Fatalf("cross-project identity=%v err=%v",hit,err)}
 	if rows, err := s1.SymbolsByFile(sym.FileID); err != nil || len(rows) != 0 {
 		t.Fatalf("cross-project file symbols=%v err=%v", rows, err)
 	}

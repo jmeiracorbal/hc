@@ -162,8 +162,7 @@ func finalize(ctx context.Context, man *manifest.Manifest, manSrc, wasmSrc, vers
 		}
 	}
 
-	fixture := []byte("public class Probe {\n  public void run() {}\n}\n")
-	if err := wasmhost.Probe(ctx, wasmSrc, "Probe.java", fixture); err != nil {
+	if err := wasmhost.Probe(ctx, man.ID, man.Language, man.Extensions, man.Priority, wasmSrc); err != nil {
 		return Result{}, fmt.Errorf("abi probe: %w", err)
 	}
 

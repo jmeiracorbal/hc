@@ -26,3 +26,19 @@ func TestRejectMalformedRangesAndVersion(t *testing.T) {
 	r.Version=1
 	if ValidateParseResult(r)==nil { t.Fatal("old protocol accepted") }
 }
+
+func TestReferenceRequiresInnermostDeclaration(t *testing.T) {
+	outer := Symbol{Name:"outer",Kind:"function",Range:Range{1,1,5,1}}
+	inner := Symbol{Name:"inner",Kind:"function",Range:Range{2,1,4,1},ParentID:outer.LocalID()}
+	call := Ref{Range:Range{3,1,3,5},Kind:RefCalls,TargetKind:TargetName,ToName:"work",Expression:"work"}
+	r := ParseResult{Version:Version,Module:"m",Symbols:[]Symbol{outer,inner},Refs:[]Ref{
+		{Range:inner.Range,Kind:RefContains,FromID:outer.LocalID(),TargetKind:TargetDeclaration,TargetID:inner.LocalID(),ToName:"inner",Expression:"inner"},
+		call,
+	}}
+	for _, source := range []string{"",outer.LocalID()} {
+		r.Refs[1].FromID=source
+		if ValidateParseResult(r)==nil {t.Fatalf("invalid source accepted: %q",source)}
+	}
+	r.Refs[1].FromID=inner.LocalID()
+	if err:=ValidateParseResult(r);err!=nil {t.Fatal(err)}
+}

@@ -111,12 +111,12 @@ func (s *Store) Path(fromName, toName string) ([]PathHop, error) {
 // must never select a graph endpoint implicitly.
 func (s *Store) graphSymbol(name string) (*SymbolRow,error) {
 	if err:=s.requireProject();err!=nil{return nil,err}
-	rows,err:=s.queries().GraphSymbol(context.Background(),dbgen.GraphSymbolParams{ProjectID:s.projectID,Name:name})
+	rows,err:=s.queries().GraphSymbol(context.Background(),dbgen.GraphSymbolParams{ProjectID:s.projectID,Selector:name})
 	if err!=nil{return nil,err}
 	if len(rows)==0{return nil,nil}
-	if len(rows)>1{return nil,fmt.Errorf("ambiguous declaration %q; inspect matching symbols with hc symbol",name)}
+	if len(rows)>1{return nil,fmt.Errorf("ambiguous declaration %q; use a canonical identity from hc symbol",name)}
 	r:=rows[0]
-	row:=symbolRow(r.ID,r.FileID,r.Name,r.Kind,r.LineStart,r.LineEnd,r.Signature,r.Docstring,r.ParentName,r.Path,r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module)
+	row:=symbolRow(dbgen.SymbolsByFileRow(r))
 	return &row,nil
 }
 
@@ -131,7 +131,7 @@ func (s *Store) symbolByID(id int64) (*SymbolRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	row := symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module)
+	row := symbolRow(dbgen.SymbolsByFileRow(r))
 	return &row, nil
 }
 

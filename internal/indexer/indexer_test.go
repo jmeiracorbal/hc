@@ -676,6 +676,12 @@ func TestCanonicalIdentityPreservesHomonymsAndCallSites(t *testing.T) {
 	if err!=nil||len(rows)!=2{t.Fatalf("rows=%+v err=%v",rows,err)}
 	if rows[0].CanonicalID==""||rows[0].CanonicalID==rows[1].CanonicalID||rows[0].ParentIdentity==rows[1].ParentIdentity{t.Fatalf("identities=%+v",rows)}
 	if _,err:=st.Explore("run");err==nil{t.Fatal("ambiguous declaration accepted")}
+	for _, row := range rows {
+		ex,err:=st.Explore(row.CanonicalID)
+		if err!=nil||ex==nil||ex.Symbol.CanonicalID!=row.CanonicalID{t.Fatalf("identity selection: %+v %v",ex,err)}
+		impact,err:=st.Impact(row.CanonicalID)
+		if err!=nil||impact==nil||impact.Symbol.CanonicalID!=row.CanonicalID{t.Fatalf("identity impact: %+v %v",impact,err)}
+	}
 	if row,err:=st.Explore("ru");err!=nil||row!=nil{t.Fatalf("prefix selected graph endpoint: %v %v",row,err)}
 	for _,row:=range rows {
 		names,err:=st.CalleeNames(row.ID,10)

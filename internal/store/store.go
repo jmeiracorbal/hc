@@ -495,14 +495,21 @@ func (s *projectQueries[T]) SymbolsByFile(fileID int64) ([]SymbolRow, error) {
 	}
 	var out []SymbolRow
 	for _, r := range rows {
-		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName,r.Path,r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module))
+		out = append(out, symbolRow(r))
 	}
 	return out, nil
 }
 
-func symbolRow(id, fileID int64, name, kind string, lineStart, lineEnd int64, signature, docstring, parentName sql.NullString, path string, language sql.NullString, canonicalID string, columnStart,columnEnd int64,parentIdentity,receiver sql.NullString,module string) SymbolRow {
-	return SymbolRow{CanonicalID:canonicalID,ColumnStart:int(columnStart),ColumnEnd:int(columnEnd),ParentIdentity:parentIdentity.String,Receiver:receiver.String,Module:module,ID: id, FileID: fileID, Name: name, Kind: kind, LineStart: int(lineStart), LineEnd: int(lineEnd),
-		Signature: signature.String, Docstring: docstring.String, ParentName: parentName.String, Path: path, Language: language.String}
+func symbolRow(r dbgen.SymbolsByFileRow) SymbolRow {
+	return SymbolRow{
+		ID:r.ID, FileID:r.FileID, Name:r.Name, Kind:r.Kind,
+		LineStart:int(r.LineStart), LineEnd:int(r.LineEnd),
+		ColumnStart:int(r.ColumnStart), ColumnEnd:int(r.ColumnEnd),
+		Signature:r.Signature.String, Docstring:r.Docstring.String,
+		ParentName:r.ParentName.String, ParentIdentity:r.ParentIdentity.String,
+		CanonicalID:r.CanonicalID, Receiver:r.Receiver.String,
+		Path:r.Path, Language:r.Language.String, Module:r.Module,
+	}
 }
 
 // resolveAllEdges links call edges to symbols. Precision over recall:
@@ -656,7 +663,7 @@ func (s *Store) LookupSymbol(name string) ([]SymbolRow, error) {
 	}
 	var out []SymbolRow
 	for _, r := range exact {
-		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module))
+		out = append(out, symbolRow(dbgen.SymbolsByFileRow(r)))
 	}
 	if len(out) > 0 {
 		return out, nil
@@ -666,7 +673,7 @@ func (s *Store) LookupSymbol(name string) ([]SymbolRow, error) {
 		return nil, err
 	}
 	for _, r := range prefix {
-		out = append(out, symbolRow(r.ID, r.FileID, r.Name, r.Kind, r.LineStart, r.LineEnd, r.Signature, r.Docstring, r.ParentName, r.Path, r.Language,r.CanonicalID,r.ColumnStart,r.ColumnEnd,r.ParentIdentity,r.Receiver,r.Module))
+		out = append(out, symbolRow(dbgen.SymbolsByFileRow(r)))
 	}
 	return out, nil
 }

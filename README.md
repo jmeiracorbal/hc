@@ -152,7 +152,7 @@ hc index [PATH]          Index PATH (default: cwd); --force reindexes all
 hc update [PATH]         Re-index only changed files (SHA-256 diff) + prune deleted
 hc status [PATH]         Index stats: files, symbols, edges, calls resolved
 hc query <TEXT>          FTS5 trigram search on name, signature, docstring
-hc symbol <NAME>         Exact name lookup, then prefix fallback
+hc symbol <NAME>         Symbol discovery (exact name, then prefix); lists identities for homonyms
 hc file-context <PATH>   All symbols in PATH (~97% savings vs cat)
 hc package <DIR>         Directory outline with fan-in and Read range hints
 hc explore <NAME>        Callers, callees, containment, fan-in/out
@@ -252,7 +252,7 @@ Flavors (e.g. `java` vs `java-springboot`) are separate coco ids with different 
 
 **SQLite + FTS5, not a vector database**: deterministic results, zero infrastructure. One shared file for all enrolled projects; each project opts in with `.hc`.
 
-**tree-sitter for built-ins**: symbol and call extraction is grammar-aware. Call edges resolve with a precision ladder (qualifier → same-file → project).
+**tree-sitter for built-ins**: symbol and call extraction is grammar-aware. Graph commands accept an exact name or a canonical identity printed by `hc symbol` for homonymous declarations; ambiguous names are rejected. Call edges resolve with a precision ladder (qualifier → same-file → project).
 
 **Single Go binary**: `hc` is CLI + MCP server. No Python runtime. Distributed via GitHub Releases + `install.sh`. Extra languages load as wasm cocos (wazero), not linked into the binary.
 

@@ -45,12 +45,17 @@ func FormatSymbol(name string, results []store.SymbolRow, enrich []SymbolEnrichm
 		return fmt.Sprintf("Symbol '%s' not found.", name)
 	}
 	var b strings.Builder
+	counts := make(map[string]int, len(results))
+	for _, r := range results { counts[r.Name]++ }
 	for i, r := range results {
 		parent := ""
 		if r.ParentName != "" {
 			parent = fmt.Sprintf(" (in %s)", r.ParentName)
 		}
 		fmt.Fprintf(&b, "%s %s%s @ %s:%d-%d\n", r.Kind, r.Name, parent, r.Path, r.LineStart, r.LineEnd)
+		if counts[r.Name] > 1 {
+			fmt.Fprintf(&b, "  identity: %s\n", r.CanonicalID)
+		}
 		if r.Signature != "" {
 			fmt.Fprintf(&b, "  sig: %s\n", r.Signature)
 		}
