@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jmeiracorbal/hc/contract"
 	"github.com/jmeiracorbal/hc/internal/persistence/dbgen"
 )
 
@@ -17,7 +18,8 @@ func (s *Store) Explore(name string) (*ExploreResult, error) {
 	if err != nil || sym == nil {
 		return nil, err
 	}
-	out := &ExploreResult{Symbol: *sym, Parent: sym.ParentName}
+	out := &ExploreResult{Symbol: *sym}
+	if sym.ParentIdentity!=""||sym.ReceiverIdentity!=""{out.Parent=sym.ParentName}
 
 	callers, err := s.TopCallers(*sym, maxGraphList)
 	if err != nil {
@@ -35,9 +37,10 @@ func (s *Store) Explore(name string) (*ExploreResult, error) {
 		return nil, err
 	}
 	out.Callees = callees
-	out.FanOut = len(callees)
+	out.FanOut, err = s.resolvedFanOut(sym.ID)
+	if err != nil { return nil,err }
 
-	children, err := s.containsOf(sym.ID)
+	children, err := s.queries().Children(context.Background(),dbgen.ChildrenParams{ProjectID:s.projectID,Identity:nullableText(sym.CanonicalID),MaxRows:maxGraphList})
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +65,7 @@ func (s *Store) Impact(name string) (*ImpactResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	importers, err := s.importersOfFile(sym.Path)
+	importers, err := s.importersOfModule(*sym)
 	if err != nil {
 		return nil, err
 	}
@@ -147,50 +150,27 @@ func (s *Store) calleesOf(fromSymbolID int64) ([]EdgeLocus, error) {
 	}
 	var out []EdgeLocus
 	for _, r := range rows {
-		out = append(out, EdgeLocus{SymbolID: r.SymbolID.Int64, SymbolName: r.SymbolName, Path: r.Path, Line: int(r.Line), Kind: r.Kind.String})
+		out = append(out, EdgeLocus{SymbolID: r.SymbolID.Int64, SymbolName: r.SymbolName, Path: r.Path, Line: int(r.Line), Kind: r.Kind.String, Resolution:r.Resolution})
 	}
 	return out, nil
-}
-
-func (s *Store) containsOf(symbolID int64) ([]string, error) {
-	return s.queries().EdgeNamesBySymbol(context.Background(), dbgen.EdgeNamesBySymbolParams{
-		Kind: EdgeContains, ProjectID: s.projectID, SymbolID: sql.NullInt64{Int64: symbolID, Valid: true}, MaxRows: maxGraphList,
-	})
 }
 
 func (s *Store) importsOfFile(fileID int64) ([]string, error) {
 	return s.queries().ImportsByFile(context.Background(), dbgen.ImportsByFileParams{Kind: EdgeImports, ProjectID: s.projectID, FileID: fileID, MaxRows: maxGraphList})
 }
 
-func (s *Store) importersOfFile(path string) ([]EdgeLocus, error) {
-	if err := s.requireProject(); err != nil {
-		return nil, err
-	}
-	base := path
-	if i := lastSlash(path); i >= 0 {
-		base = path[i+1:]
-	}
-	rows, err := s.queries().Importers(context.Background(), dbgen.ImportersParams{
-		Kind: EdgeImports, ProjectID: s.projectID, FilePath: sql.NullString{String: path, Valid: true},
-		BaseName: sql.NullString{String: base, Valid: true}, MaxRows: maxGraphList,
+func (s *Store) importersOfModule(sym SymbolRow) ([]EdgeLocus, error) {
+	if err := s.requireProject(); err != nil {return nil,err}
+	module := contract.ModuleIdentity(s.projectID,sym.Language,sym.Module)
+	rows,err:=s.queries().Importers(context.Background(),dbgen.ImportersParams{
+		Kind:EdgeImports,ProjectID:s.projectID,TargetModule:nullableText(module),MaxRows:maxGraphList,
 	})
-	if err != nil {
-		return nil, err
-	}
+	if err!=nil{return nil,err}
 	var out []EdgeLocus
-	for _, r := range rows {
-		out = append(out, EdgeLocus{SymbolName: r.ToName, Path: r.Path, Line: int(r.Line), Kind: "import"})
+	for _,r:=range rows {
+		out=append(out,EdgeLocus{SymbolName:r.ToName,Path:r.Path,Line:int(r.Line),Kind:"import",Resolution:contract.Resolved})
 	}
-	return out, nil
-}
-
-func lastSlash(p string) int {
-	for i := len(p) - 1; i >= 0; i-- {
-		if p[i] == '/' {
-			return i
-		}
-	}
-	return -1
+	return out,nil
 }
 
 // FanInCount returns how many call sites target this symbol (uncapped).
@@ -234,4 +214,9 @@ func (s *Store) TopCallers(sym SymbolRow, limit int) ([]EdgeLocus, error) {
 		out = append(out, EdgeLocus{SymbolID: r.SymbolID.Int64, SymbolName: r.SymbolName.String, Path: r.Path, Line: int(r.Line), Kind: r.Kind.String})
 	}
 	return out, nil
+}
+
+func (s *Store) resolvedFanOut(id int64) (int,error) {
+	n,err:=s.queries().ResolvedFanOut(context.Background(),dbgen.ResolvedFanOutParams{ProjectID:s.projectID,SymbolID:sql.NullInt64{Int64:id,Valid:true}})
+	return int(n),err
 }

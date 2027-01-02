@@ -293,6 +293,7 @@ func FormatStatus(stats store.Stats, dbPath string) string {
 	fmt.Fprintf(&b, "Index: %s\nFiles:   %d indexed\nSymbols: %d (%s)\nEdges:   %d\nCalls:   %d resolved / %d total",
 		dbPath, stats.Files, stats.Symbols, strings.Join(kindParts, ", "), stats.Edges,
 		stats.CallsResolved, stats.CallsTotal)
+	fmt.Fprintf(&b,"\nUnresolved: %d  Ambiguous: %d",stats.CallsTotal-stats.CallsResolved-stats.CallsAmbiguous,stats.CallsAmbiguous)
 	showLang := len(stats.CallsByLanguage) > 1
 	if !showLang {
 		for _, lc := range stats.CallsByLanguage {
@@ -366,6 +367,9 @@ func writeLoci(b *strings.Builder, loci []store.EdgeLocus, lim int) {
 		name := e.SymbolName
 		if name == "" {
 			name = "?"
+		}
+		if e.Resolution != "" && e.Resolution != "resolved" {
+			name += " [" + e.Resolution + "]"
 		}
 		fmt.Fprintf(b, "  - %s @ %s:%d\n", name, e.Path, e.Line)
 	}

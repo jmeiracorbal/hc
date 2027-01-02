@@ -252,7 +252,7 @@ Flavors (e.g. `java` vs `java-springboot`) are separate coco ids with different 
 
 **SQLite + FTS5, not a vector database**: deterministic results, zero infrastructure. One shared file for all enrolled projects; each project opts in with `.hc`.
 
-**tree-sitter for built-ins**: symbol and call extraction is grammar-aware. Graph commands accept an exact name or a canonical identity printed by `hc symbol` for homonymous declarations; ambiguous names are rejected. Call edges resolve with a precision ladder (qualifier → same-file → project).
+**tree-sitter for built-ins**: symbol and call extraction is grammar-aware. Graph commands accept an exact name or a canonical identity printed by `hc symbol` for homonymous declarations; ambiguous names are rejected. Calls are resolved using lexical declaration identities and explicit module imports. Unresolved or ambiguous occurrences are retained separately from confirmed graph relationships. Python imports are interpreted relative to the project root or an explicit relative package; Go import paths come from the nearest declared go.mod. JavaScript and TypeScript relative imports require an exact indexed file path; dynamic bindings and unsupported module conventions are not guessed.
 
 **Single Go binary**: `hc` is CLI + MCP server. No Python runtime. Distributed via GitHub Releases + `install.sh`. Extra languages load as wasm cocos (wazero), not linked into the binary.
 

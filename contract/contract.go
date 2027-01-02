@@ -18,6 +18,11 @@ const (
 	RefContains = "contains"
 	RefImports = "imports"
 	TargetName = "name"
+	TargetQualified = "qualified"
+	TargetReceiver = "receiver"
+	Resolved = "resolved"
+	Unresolved = "unresolved"
+	Ambiguous = "ambiguous"
 	TargetUnknown = "unknown"
 	TargetDeclaration = "declaration"
 	TargetModule = "module"
@@ -51,6 +56,7 @@ type Symbol struct {
 	Docstring string `json:"docstring,omitempty"`
 	ParentID string `json:"parent_id,omitempty"`
 	Receiver string `json:"receiver,omitempty"`
+	Exported bool `json:"exported,omitempty"`
 }
 
 func (s Symbol) LocalID() string {
@@ -67,6 +73,11 @@ func Identity(project, language, module, path, localID string) string {
 	}
 	digest := sha256.Sum256([]byte(payload.String()))
 	return hex.EncodeToString(digest[:])
+}
+
+// ModuleIdentity identifies a project-scoped language module independently of its files.
+func ModuleIdentity(project, language, module string) string {
+	return Identity(project, language, module, "", "")
 }
 
 // FromID is empty only for module-level occurrences; TargetID is required for
@@ -149,7 +160,14 @@ func ValidateParseResult(r ParseResult) error {
 		}
 		switch ref.Kind {
 		case RefCalls:
-			if (ref.TargetKind != TargetName && ref.TargetKind != TargetUnknown) || ref.TargetID != "" || ref.Alias != "" {
+			if ref.TargetKind == TargetDeclaration {
+				target,ok := symbols[ref.TargetID]
+				if !ok || target.Name != ref.ToName || ref.ToQualifier != "" || ref.Alias != "" {
+					return fmt.Errorf("ref[%d]: invalid declaration target", i)
+				}
+			} else if (ref.TargetKind != TargetName && ref.TargetKind != TargetUnknown && ref.TargetKind != TargetQualified && ref.TargetKind != TargetReceiver) || ref.TargetID != "" || ref.Alias != "" ||
+				(ref.TargetKind == TargetName && ref.ToQualifier != "") ||
+				((ref.TargetKind == TargetQualified || ref.TargetKind == TargetReceiver) && ref.ToQualifier == "") {
 				return fmt.Errorf("ref[%d]: invalid syntactic call target", i)
 			}
 		case RefContains:

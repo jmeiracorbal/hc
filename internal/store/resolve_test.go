@@ -8,7 +8,7 @@ import (
 	"github.com/jmeiracorbal/hc/internal/testsql"
 )
 
-func TestResolveAllEdges_SameFilePreference(t *testing.T) {
+func TestResolveAllEdges_LocalModuleIdentity(t *testing.T) {
 	st := openTestWriter(t)
 
 	fileA, err := st.upsertFile("a.py", "sha-a", "python", "a.py")
@@ -78,7 +78,7 @@ func TestResolveAllEdges_SameFilePreference(t *testing.T) {
 	}
 }
 
-func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
+func TestResolveAllEdges_UnrelatedModules(t *testing.T) {
 	st := openTestWriter(t)
 
 	fileA, err := st.upsertFile("a.py", "sha-a", "python", "a.py")
@@ -137,7 +137,7 @@ func TestResolveAllEdges_AmbiguousProjectWide(t *testing.T) {
 		t.Fatal(err)
 	}
 	if toID.Valid {
-		t.Fatalf("to_symbol_id=%d; want NULL (ambiguous project-wide)", toID.Int64)
+		t.Fatalf("to_symbol_id=%d; want NULL (unrelated modules)", toID.Int64)
 	}
 }
 
@@ -183,7 +183,7 @@ func TestResolveAllEdges_QualifierDisambiguates(t *testing.T) {
 		ToName:       "run",
 		ToQualifier:  "A",
 		FromFileID:   fileID,
-		Line:5, ColumnStart:1, LineEnd:5, ColumnEnd:2, TargetKind:contract.TargetName, Expression:"test call",
+		Line:5, ColumnStart:1, LineEnd:5, ColumnEnd:2, TargetKind:contract.TargetReceiver, Expression:"test call",
 	}}); err != nil {
 		t.Fatal(err)
 	}

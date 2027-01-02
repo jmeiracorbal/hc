@@ -94,7 +94,8 @@ type FileRow struct {
 type SymbolRow struct {
 	CanonicalID string
 	ColumnStart, ColumnEnd int
-	ParentIdentity, Receiver, Module string
+	ParentIdentity, ReceiverIdentity, Receiver, Module string
+	Exported bool
 	ID         int64
 	FileID     int64
 	Name       string
@@ -127,6 +128,7 @@ type LangCallStats struct {
 }
 
 type EdgeLocus struct {
+	Resolution string
 	SymbolID   int64
 	SymbolName string
 	Path       string
@@ -164,6 +166,7 @@ type Stats struct {
 	Edges           int
 	CallsTotal      int
 	CallsResolved   int
+	CallsAmbiguous int
 	CallsByLanguage []LangCallStats
 	ByKind          map[string]int
 	LastIndexed     int64
@@ -461,7 +464,10 @@ func (s *indexWriter) insertSymbols(fileID int64, symbols []contract.Symbol) err
 			parent=p.Name
 			parentIdentity=identity(sym.ParentID)
 		}
+		var exported int64
+		if sym.Exported {exported=1}
 		if err:=q.InsertSymbol(ctx,dbgen.InsertSymbolParams{
+			Exported:exported,
 			FileID:fileID,Name:sym.Name,Kind:sym.Kind,LineStart:int64(sym.LineStart),LineEnd:int64(sym.LineEnd),
 			ColumnStart:int64(sym.ColumnStart),ColumnEnd:int64(sym.ColumnEnd),CanonicalID:identity(sym.LocalID()),
 			Signature:nullableText(sym.Signature),Docstring:nullableText(sym.Docstring),ParentName:nullableText(parent),
@@ -477,7 +483,10 @@ func (s *indexWriter) insertEdges(edges []EdgeInput) error {
 		if e.ToName == "" || e.Kind == "" || e.FromFileID == 0 {
 			return errors.New("edge kind, target name and source file are required")
 		}
+		resolution := contract.Unresolved
+		if e.ToSymbolID.Valid { resolution = contract.Resolved }
 		if err := q.InsertEdge(context.Background(), dbgen.InsertEdgeParams{
+			Resolution:resolution,
 			Kind: e.Kind, FromSymbolID: e.FromSymbolID, ToSymbolID: e.ToSymbolID, ToName: e.ToName,
 			ToQualifier: nullableText(e.ToQualifier), FromFileID: e.FromFileID, Line: int64(e.Line),
 			ColumnStart:int64(e.ColumnStart),LineEnd:int64(e.LineEnd),ColumnEnd:int64(e.ColumnEnd),Expression:e.Expression,TargetKind:e.TargetKind,Alias:nullableText(e.Alias),
@@ -506,73 +515,10 @@ func symbolRow(r dbgen.SymbolsByFileRow) SymbolRow {
 		LineStart:int(r.LineStart), LineEnd:int(r.LineEnd),
 		ColumnStart:int(r.ColumnStart), ColumnEnd:int(r.ColumnEnd),
 		Signature:r.Signature.String, Docstring:r.Docstring.String,
-		ParentName:r.ParentName.String, ParentIdentity:r.ParentIdentity.String,
+		ParentName:r.ParentName.String, ParentIdentity:r.ParentIdentity.String, ReceiverIdentity:r.ReceiverIdentity.String, Exported:r.Exported!=0,
 		CanonicalID:r.CanonicalID, Receiver:r.Receiver.String,
 		Path:r.Path, Language:r.Language.String, Module:r.Module,
 	}
-}
-
-// resolveAllEdges links call edges to symbols. Precision over recall:
-// qualifier+name unique, else same-file unique name, else project-wide unique name.
-// Only kind=calls; contains/imports keep to_symbol_id from buildEdges.
-func (s *indexWriter) resolveAllEdges() error {
-	if err := s.requireProject(); err != nil {
-		return err
-	}
-	q := s.queries()
-	ctx := context.Background()
-	if err := q.ResetCallTargets(ctx, dbgen.ResetCallTargetsParams{Kind: EdgeCalls, ProjectID: s.projectID}); err != nil {
-		return err
-	}
-	pending, err := q.ListCallEdges(ctx, dbgen.ListCallEdgesParams{ProjectID: s.projectID, Kind: EdgeCalls})
-	if err != nil {
-		return err
-	}
-	for _, p := range pending {
-		sid, ok, err := s.resolveCallTarget(p.ToName, p.ToQualifier.String, p.FromFileID)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if err := q.SetCallTarget(ctx, dbgen.SetCallTargetParams{ID: p.ID, ToSymbolID: sql.NullInt64{Int64: sid, Valid: true}}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *indexWriter) resolveCallTarget(name, qualifier string, fromFileID int64) (int64, bool, error) {
-	q := s.queries()
-	ctx := context.Background()
-	var ids []int64
-	var err error
-	if qualifier != "" {
-		ids, err = q.QualifiedTargetsInFile(ctx, dbgen.QualifiedTargetsInFileParams{
-			FileID: fromFileID, Name: name, Qualifier: nullableText(qualifier),
-		})
-		if err != nil || len(ids) == 1 {
-			return uniqueID(ids, err)
-		}
-		ids, err = q.QualifiedTargetsInProject(ctx, dbgen.QualifiedTargetsInProjectParams{
-			ProjectID: s.projectID, Name: name, Qualifier: nullableText(qualifier),SourceFileID:fromFileID,
-		})
-		return uniqueID(ids, err)
-	}
-	ids, err = q.TargetsInFile(ctx, dbgen.TargetsInFileParams{FileID: fromFileID, Name: name})
-	if err != nil || len(ids) == 1 {
-		return uniqueID(ids, err)
-	}
-	ids, err = q.TargetsInProject(ctx, dbgen.TargetsInProjectParams{ProjectID: s.projectID, Name: name,SourceFileID:fromFileID})
-	return uniqueID(ids, err)
-}
-
-func uniqueID(ids []int64, err error) (int64, bool, error) {
-	if err != nil || len(ids) != 1 {
-		return 0, false, err
-	}
-	return ids[0], true, nil
 }
 
 func (s *projectQueries[T]) Stats() (Stats, error) {
@@ -601,7 +547,7 @@ func (s *projectQueries[T]) Stats() (Stats, error) {
 	if err != nil {
 		return st, err
 	}
-	st.CallsTotal, st.CallsResolved = int(counts.Total), int(counts.Resolved)
+	st.CallsTotal, st.CallsResolved, st.CallsAmbiguous = int(counts.Total), int(counts.Resolved), int(counts.Ambiguous)
 	langs, err := q.CallsByLanguage(ctx, dbgen.CallsByLanguageParams{ProjectID: s.projectID, Kind: EdgeCalls})
 	if err != nil {
 		return st, err
@@ -646,7 +592,7 @@ func (s *projectQueries[T]) Hotspots(limit int) ([]Hotspot, error) {
 	}
 	var out []Hotspot
 	for _, r := range rows {
-		out = append(out, Hotspot{Name: r.ToName, Path: r.Path.String, FanIn: int(r.FanIn)})
+		out = append(out, Hotspot{Name: r.ToName, Path: r.Path, FanIn: int(r.FanIn)})
 	}
 	return out, nil
 }
@@ -698,7 +644,7 @@ func (s *Store) FTSSearch(query string, limit int) ([]SymbolRow, error) {
 	for rows.Next() {
 		var r SymbolRow
 		if err := rows.Scan(&r.ID, &r.FileID, &r.Name, &r.Kind, &r.LineStart, &r.LineEnd,
-			&r.Signature, &r.Docstring, &r.ParentName, &r.Path, &r.Language,&r.CanonicalID,&r.ColumnStart,&r.ColumnEnd,&r.ParentIdentity,&r.Receiver,&r.Module); err != nil {
+			&r.Signature, &r.Docstring, &r.ParentName, &r.Path, &r.Language,&r.CanonicalID,&r.ColumnStart,&r.ColumnEnd,&r.ParentIdentity,&r.Receiver,&r.Module,&r.ReceiverIdentity,&r.Exported); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

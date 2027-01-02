@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jmeiracorbal/hc/contract"
@@ -13,7 +14,7 @@ func sourceUpdate(path, hash, name string, refs ...contract.Ref) FileUpdate {
 	sym:=contract.Symbol{Name:name,Kind:"function",Range:contract.Range{LineStart:1,ColumnStart:1,LineEnd:3,ColumnEnd:2}}
 	for i:=range refs{refs[i].FromID=sym.LocalID()}
 	return FileUpdate{Path:path,SHA256:hash,Language:"python",Parsed:contract.ParseResult{
-		Version:contract.Version,Module:path,Symbols:[]contract.Symbol{sym},Refs:refs,
+		Version:contract.Version,Module:strings.TrimSuffix(path,".py"),Symbols:[]contract.Symbol{sym},Refs:refs,
 	}}
 }
 
@@ -22,7 +23,7 @@ func TestApplyIndexRollsBackOnWriteFailure(t *testing.T) {
 	initial := []FileUpdate{
 		sourceUpdate("caller.py", "old-caller", "caller", contract.Ref{
 			Kind:contract.RefCalls,ToName:"target",Range:contract.Range{LineStart:2,ColumnStart:1,LineEnd:2,ColumnEnd:2},TargetKind:contract.TargetName,Expression:"target",
-		}),
+		},contract.Ref{Kind:contract.RefImports,TargetKind:contract.TargetModule,ToName:"target",ToQualifier:"target",Expression:"from target import target",Range:contract.Range{LineStart:1,ColumnStart:1,LineEnd:1,ColumnEnd:2}}),
 		sourceUpdate("target.py", "old-target", "target"),
 	}
 	if err := st.ApplyIndex(IndexSnapshot{}, initial, nil); err != nil {

@@ -44,7 +44,11 @@ func (p *parser) Parse(source []byte, file string) (contract.ParseResult, error)
 	defer tree.Close()
 	root := tree.RootNode()
 	if root.HasError() { return contract.ParseResult{}, fmt.Errorf("syntax errors in %s", file) }
-	module := strings.TrimSuffix(file, path.Ext(file))
+	module := file
+	if p.language == "python" {
+		module = strings.TrimSuffix(file, path.Ext(file))
+		if path.Base(module) == "__init__" { module = path.Dir(module) }
+	}
 	if p.language == "go" {
 		pkg := childOfKind(root, "package_clause")
 		name := childOfKind(pkg, "package_identifier")
@@ -52,11 +56,11 @@ func (p *parser) Parse(source []byte, file string) (contract.ParseResult, error)
 		module = path.Join(path.Dir(file), text(name, source))
 	}
 	w := walker{language: p.language, source: source, result: contract.ParseResult{Version: contract.Version, Module: module}}
-	w.visit(root, scope{})
+	w.visit(root, scope{blocked:w.bindings(root,nil)})
 	return w.result, nil
 }
 
-type scope struct { id, kind, name, receiver, receiverVar string }
+type scope struct { id, kind, name, receiver, receiverVar string; blocked map[string]bool }
 type walker struct { language string; source []byte; result contract.ParseResult }
 
 func text(n *sitter.Node, source []byte) string {
@@ -122,14 +126,14 @@ func (w *walker) docstring(n *sitter.Node) string {
 
 func (w *walker) declare(n *sitter.Node, name, kind, signature string, parent scope, receiver, receiverVar string) scope {
 	s := contract.Symbol{Range: span(n), Name: name, Kind: kind, Signature: signature,
-		Docstring: w.docstring(n), ParentID: parent.id, Receiver: receiver}
+		Docstring: w.docstring(n), ParentID: parent.id, Receiver: receiver, Exported:w.exported(n)}
 	w.result.Symbols = append(w.result.Symbols,s)
 	id := s.LocalID()
 	if parent.id != "" {
 		w.result.Refs = append(w.result.Refs, contract.Ref{Range: s.Range, Kind: contract.RefContains,
 			FromID: parent.id, TargetKind: contract.TargetDeclaration, TargetID: id, ToName: name, Expression: name})
 	}
-	return scope{id: id, kind: kind, name: name, receiver: receiver, receiverVar: receiverVar}
+	return scope{id: id, kind: kind, name: name, receiver: receiver, receiverVar: receiverVar, blocked:w.bindings(n,parent.blocked)}
 }
 
 func (w *walker) children(n *sitter.Node, current scope) {
@@ -184,7 +188,7 @@ func (w *walker) visit(n *sitter.Node, current scope) {
 	case "import_statement":
 		if w.language == "python" {
 			for i := uint(0); i < n.NamedChildCount(); i++ { w.pythonImport(n.NamedChild(i),current,"") }
-		} else { w.importRef(n,current,strings.Trim(w.field(n,"source"),"'\""),"","") }
+		} else { w.javascriptImport(n,current) }
 		return
 	case "import_from_statement":
 		module := n.ChildByFieldName("module_name")
@@ -201,8 +205,15 @@ func (w *walker) visit(n *sitter.Node, current scope) {
 	case "call", "call_expression": w.call(n,current)
 	}
 	if declaration != "" && name != "" {
+		if declaration == "method" && receiver == "" && methodScope(current) { receiver = current.name }
+		if w.language == "python" && declaration == "method" && (n.Parent()==nil||n.Parent().Kind()!="decorated_definition") {
+			if params:=n.ChildByFieldName("parameters");params!=nil&&params.NamedChildCount()>0 {
+				first:=params.NamedChild(0)
+				if first.Kind()=="identifier" {receiverVar=text(first,w.source)}
+				if body:=n.ChildByFieldName("body");body!=nil&&w.bindings(body,nil)[receiverVar]{receiverVar=""}
+			}
+		}
 		next := w.declare(n,name,declaration,w.signature(n),current,receiver,receiverVar)
-		if declaration == "method" && receiver == "" && methodScope(current) { next.receiver = current.name }
 		w.children(n,next)
 		return
 	}
@@ -237,24 +248,123 @@ func (w *walker) call(n *sitter.Node, current scope) {
 	raw := text(f,w.source)
 	name, qualifier, target := raw, "", contract.TargetUnknown
 	switch f.Kind() {
-	case "identifier","property_identifier","field_identifier": target = contract.TargetName
+	case "identifier","property_identifier","field_identifier":
+		if !current.blocked[raw] {target=contract.TargetName}
 	case "attribute":
-		name = w.field(f,"attribute")
-		if obj := w.field(f,"object"); obj == "self" || obj == "cls" { qualifier = current.receiver; target = contract.TargetName }
+		name=w.field(f,"attribute")
+		obj:=w.field(f,"object")
+		if current.receiverVar!=""&&obj==current.receiverVar&&current.receiver!="" {
+			qualifier=current.receiver;target=contract.TargetReceiver
+		} else if obj!=""&&!current.blocked[strings.Split(obj,".")[0]] {
+			qualifier=obj;target=contract.TargetQualified
+		}
 	case "member_expression":
-		name = w.field(f,"property")
-		if w.field(f,"object") == "this" { qualifier = current.receiver; target = contract.TargetName }
+		name=w.field(f,"property")
+		obj:=w.field(f,"object")
+		if obj=="this"&&current.receiver!="" {
+			qualifier=current.receiver;target=contract.TargetReceiver
+		} else if obj!=""&&!current.blocked[strings.Split(obj,".")[0]] {
+			qualifier=obj;target=contract.TargetQualified
+		}
 	case "selector_expression":
-		name = w.field(f,"field")
-		if current.receiverVar != "" && w.field(f,"operand") == current.receiverVar { qualifier = current.receiver; target = contract.TargetName }
+		name=w.field(f,"field")
+		obj:=w.field(f,"operand")
+		if current.receiverVar!=""&&obj==current.receiverVar&&current.receiver!="" {
+			qualifier=current.receiver;target=contract.TargetReceiver
+		} else if obj!=""&&!current.blocked[strings.Split(obj,".")[0]] {
+			qualifier=obj;target=contract.TargetQualified
+		}
 	case "field_expression":
-		name = w.field(f,"field")
-		if w.field(f,"value") == "self" { qualifier = current.receiver; target = contract.TargetName }
-	case "scoped_identifier": name = w.field(f,"name")
+		name=w.field(f,"field")
+		if w.field(f,"value")=="self"&&current.receiver!="" {
+			qualifier=current.receiver;target=contract.TargetReceiver
+		}
+	case "scoped_identifier":
+		name=w.field(f,"name")
 	}
-	if name == "" { name = raw; target = contract.TargetUnknown }
-	if raw == "" { return }
-	if target == contract.TargetName && f.Kind() != "identifier" && f.Kind() != "property_identifier" && f.Kind() != "field_identifier" && qualifier == "" { target = contract.TargetUnknown }
-	w.result.Refs = append(w.result.Refs,contract.Ref{Range: span(n),Kind: contract.RefCalls,FromID: current.id,
-		TargetKind: target,ToName: name,ToQualifier: qualifier,Expression: raw})
+	if name=="" {name=raw;qualifier="";target=contract.TargetUnknown}
+	if raw=="" {return}
+	w.result.Refs=append(w.result.Refs,contract.Ref{Range:span(n),Kind:contract.RefCalls,FromID:current.id,
+		TargetKind:target,ToName:name,ToQualifier:qualifier,Expression:raw})
+}
+
+// javascriptImport extracts the syntactic bindings of a module import. A
+// default export is retained as "default", not guessed from a file name.
+func (w *walker) javascriptImport(n *sitter.Node,current scope) {
+	module:=strings.Trim(w.field(n,"source"),"'\"")
+	clause:=childOfKind(n,"import_clause")
+	if clause==nil {w.importRef(n,current,module,"","");return}
+	for i:=uint(0);i<clause.NamedChildCount();i++ {
+		c:=clause.NamedChild(i)
+		switch c.Kind() {
+		case "identifier":w.importRef(c,current,module,"default",text(c,w.source))
+		case "namespace_import":
+			alias:=c.NamedChild(c.NamedChildCount()-1)
+			w.importRef(c,current,module,"",text(alias,w.source))
+		case "named_imports":
+			for j:=uint(0);j<c.NamedChildCount();j++ {
+				spec:=c.NamedChild(j)
+				if spec.Kind()=="import_specifier" {
+					name:=w.field(spec,"name");alias:=w.field(spec,"alias")
+					if alias=="" {alias=name}
+					w.importRef(spec,current,module,name,alias)
+				}
+			}
+		}
+	}
+}
+
+// bindings marks parameters and variable bindings whose values are not
+// represented by declarations in the graph. They can shadow a callable;
+// a call through such a binding must not become a name-based edge.
+func (w *walker) bindings(root *sitter.Node,inherited map[string]bool) map[string]bool {
+	blocked:=make(map[string]bool,len(inherited))
+	for name:=range inherited {blocked[name]=true}
+	var names func(*sitter.Node)
+	names=func(n *sitter.Node){
+		if n==nil {return}
+		switch n.Kind(){
+		case "identifier","shorthand_property_identifier_pattern":blocked[text(n,w.source)]=true;return
+		case "attribute","member_expression","selector_expression","field_expression","subscript","index_expression","type_identifier":return
+		case "typed_parameter","typed_default_parameter","default_parameter","assignment_pattern","required_parameter","optional_parameter","parameter":
+			if left:=n.ChildByFieldName("name");left!=nil {names(left)} else if left:=n.ChildByFieldName("pattern");left!=nil {names(left)} else {names(n.NamedChild(0))}
+			return
+		case "parameter_declaration","variadic_parameter_declaration":
+			for i:=uint(0);i<n.NamedChildCount();i++ {c:=n.NamedChild(i);if c.Kind()=="identifier"{names(c)}}
+			return
+		}
+		for i:=uint(0);i<n.NamedChildCount();i++{names(n.NamedChild(i))}
+	}
+	if params:=root.ChildByFieldName("parameters");params!=nil {names(params)}
+	var scan func(*sitter.Node)
+	scan=func(n *sitter.Node){
+		if n==nil{return}
+		switch n.Kind(){
+		case "function_declaration","function_definition","function_item","method_declaration","method_definition","class_definition","class_declaration","abstract_class_declaration","arrow_function","function_expression","lambda":
+			if n.Id()!=root.Id(){return}
+		case "assignment","augmented_assignment","assignment_expression","assignment_statement","short_var_declaration","for_statement","for_in_statement":
+			names(n.ChildByFieldName("left"))
+		case "variable_declarator":
+			v:=n.ChildByFieldName("value")
+			if v==nil||(v.Kind()!="arrow_function"&&v.Kind()!="function_expression"){names(n.ChildByFieldName("name"))}
+		case "var_spec","const_spec":
+			for i:=uint(0);i<n.NamedChildCount();i++ {c:=n.NamedChild(i);if c.Kind()=="identifier"{names(c)}}
+		case "let_declaration":
+			names(n.ChildByFieldName("pattern"))
+		}
+		for i:=uint(0);i<n.NamedChildCount();i++{scan(n.NamedChild(i))}
+	}
+	scan(root)
+	return blocked
+}
+
+func (w *walker) exported(n *sitter.Node) bool {
+	switch w.language {
+	case "javascript","typescript","tsx":
+		parent:=n.Parent()
+		// Variable declarations have an intervening lexical_declaration.
+		if parent!=nil&&(parent.Kind()=="lexical_declaration"||parent.Kind()=="variable_declaration"){parent=parent.Parent()}
+		return parent!=nil&&parent.Kind()=="export_statement"&&!strings.HasPrefix(strings.TrimSpace(text(parent,w.source)),"export default")
+	}
+	return false
 }

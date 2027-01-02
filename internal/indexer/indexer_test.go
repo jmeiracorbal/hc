@@ -30,7 +30,7 @@ def store_city(name: str) -> str:
     return normalize(name)
 `
 
-const callerPython = `from helper import store_city, normalize
+const callerPython = `from src.helper import store_city, normalize
 
 def handle_checkout(city: str) -> str:
     return store_city(city)
@@ -711,4 +711,89 @@ func TestUnresolvedReceiversAndCrossLanguageNamesDoNotBecomeEdges(t *testing.T) 
 	}
 	stats,err:=st.Stats()
 	if err!=nil||stats.CallsTotal!=2||stats.CallsResolved!=0||len(stats.Hotspots)!=0{t.Fatalf("stats=%+v err=%v",stats,err)}
+}
+
+func TestExplicitModuleBindingsAndResolutionStates(t *testing.T) {
+	dir:=t.TempDir()
+	files:=map[string]string{
+		"pkg/a.py":"def work():\n    pass\n",
+		"other/a.py":"def work():\n    pass\n",
+		"main.py":"from pkg.a import work as selected\nimport other.a as second\ndef entry():\n    selected(); second.work(); work(); external.work()\ndef shadow(selected):\n    selected()\n",
+		"duplicate.py":"def repeat():\n    pass\ndef repeat():\n    pass\ndef duplicate():\n    repeat()\n",
+	}
+	for name,source:=range files {
+		full:=filepath.Join(dir,name)
+		if err:=os.MkdirAll(filepath.Dir(full),0o755);err!=nil{t.Fatal(err)}
+		if err:=os.WriteFile(full,[]byte(source),0o644);err!=nil{t.Fatal(err)}
+	}
+	dir=initProject(t,dir)
+	if _,err:=indexer.IndexPath(dir,false);err!=nil{t.Fatal(err)}
+	st:=openIndexed(t,dir);defer st.Close()
+	entry,err:=st.Explore("entry")
+	if err!=nil||entry==nil{t.Fatalf("entry=%+v err=%v",entry,err)}
+	if entry.FanOut!=2||len(entry.Callees)!=4{t.Fatalf("entry=%+v",entry)}
+	rows,err:=st.LookupSymbol("work")
+	if err!=nil||len(rows)!=2{t.Fatalf("work=%+v %v",rows,err)}
+	for _,row:=range rows {
+		impact,err:=st.Impact(row.CanonicalID)
+		if err!=nil||impact==nil||len(impact.Callers)!=1||len(impact.Importers)!=1{t.Fatalf("impact=%+v err=%v",impact,err)}
+		hops,err:=st.Path("entry",row.CanonicalID)
+		if err!=nil||len(hops)!=1{t.Fatalf("hops=%+v err=%v",hops,err)}
+	}
+	shadow,err:=st.Explore("shadow")
+	if err!=nil||shadow==nil||shadow.FanOut!=0||len(shadow.Callees)!=1||shadow.Callees[0].Resolution!="unresolved"{t.Fatalf("shadow=%+v err=%v",shadow,err)}
+	dup,err:=st.Explore("duplicate")
+	if err!=nil||dup==nil||dup.FanOut!=0||len(dup.Callees)!=1||dup.Callees[0].Resolution!="ambiguous"{t.Fatalf("duplicate=%+v err=%v",dup,err)}
+	stats,err:=st.Stats()
+	if err!=nil||stats.CallsResolved!=2||stats.CallsAmbiguous!=1||stats.CallsTotal!=6{t.Fatalf("stats=%+v err=%v",stats,err)}
+}
+
+func TestGoModuleImportAndReceiverIdentity(t *testing.T) {
+	dir:=t.TempDir()
+	files:=map[string]string{
+		"go.mod":"module example.com/project\n\ngo 1.26\n",
+		"pkg/a.go":"package pkg\ntype T struct{}\nfunc (t *T) Run(){ t.Helper() }\nfunc Work(){}\n",
+		"pkg/b.go":"package pkg\nfunc (t *T) Helper(){}\n",
+		"other/a.go":"package other\nfunc Work(){}\n",
+		"main.go":"package main\nimport p \"example.com/project/pkg\"\nfunc Entry(){ p.Work(); Work() }\n",
+	}
+	for name,source:=range files {
+		full:=filepath.Join(dir,name)
+		if err:=os.MkdirAll(filepath.Dir(full),0o755);err!=nil{t.Fatal(err)}
+		if err:=os.WriteFile(full,[]byte(source),0o644);err!=nil{t.Fatal(err)}
+	}
+	dir=initProject(t,dir)
+	if _,err:=indexer.IndexPath(dir,false);err!=nil{t.Fatal(err)}
+	st:=openIndexed(t,dir);defer st.Close()
+	entry,err:=st.Explore("Entry")
+	if err!=nil||entry==nil||entry.FanOut!=1||len(entry.Callees)!=2{t.Fatalf("entry=%+v err=%v",entry,err)}
+	rows,err:=st.LookupSymbol("Work")
+	if err!=nil||len(rows)!=2{t.Fatalf("rows=%+v err=%v",rows,err)}
+	for _,row:=range rows{
+		impact,err:=st.Impact(row.CanonicalID)
+		want:=0;if row.Path=="pkg/a.go"{want=1}
+		if err!=nil||impact==nil||len(impact.Callers)!=want||len(impact.Importers)!=want{t.Fatalf("%s impact=%+v err=%v",row.Path,impact,err)}
+	}
+	hops,err:=st.Path("Run","Helper")
+	if err!=nil||len(hops)!=1{t.Fatalf("receiver hops=%+v err=%v",hops,err)}
+	typeGraph,err:=st.Explore("T")
+	if err!=nil||typeGraph==nil||!slices.Contains(typeGraph.Children,"Run")||!slices.Contains(typeGraph.Children,"Helper"){t.Fatalf("receiver containment=%+v err=%v",typeGraph,err)}
+}
+
+func TestJavaScriptNamedImportsOnlyResolveExports(t *testing.T) {
+	dir:=t.TempDir()
+	files:=map[string]string{
+		"lib.js":"export function publicFn() {}\nfunction privateFn() {}\n",
+		"main.js":"import {publicFn as selected, privateFn as hidden} from './lib.js';\nfunction entry(){selected(); hidden();}\n",
+	}
+	for name,source:=range files{if err:=os.WriteFile(filepath.Join(dir,name),[]byte(source),0o644);err!=nil{t.Fatal(err)}}
+	dir=initProject(t,dir)
+	if _,err:=indexer.IndexPath(dir,false);err!=nil{t.Fatal(err)}
+	st:=openIndexed(t,dir);defer st.Close()
+	entry,err:=st.Explore("entry")
+	if err!=nil||entry==nil||entry.FanOut!=1||len(entry.Callees)!=2{t.Fatalf("entry=%+v err=%v",entry,err)}
+	hops,err:=st.Path("entry","publicFn")
+	if err!=nil||len(hops)!=1{t.Fatalf("public hops=%+v err=%v",hops,err)}
+	hops,err=st.Path("entry","privateFn")
+	if err!=nil||len(hops)!=0{t.Fatalf("private hops=%+v err=%v",hops,err)}
 }

@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
 	ignore "github.com/sabhiram/go-gitignore"
+	"golang.org/x/mod/modfile"
 
 	"github.com/jmeiracorbal/hc/internal/coco"
 	"github.com/jmeiracorbal/hc/internal/config"
@@ -67,6 +69,7 @@ func scanProject(st store.IndexRepository, root string, force bool) (Result, err
 	var result Result
 	seen := map[string]struct{}{}
 	var updates []store.FileUpdate
+	goModules := map[string]string{}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return fmt.Errorf("walk %s: %w", path, walkErr)
@@ -106,7 +109,18 @@ func scanProject(st store.IndexRepository, root string, force bool) (Result, err
 
 		seen[rel] = struct{}{}
 		sha := sha256Hex(data)
-		if old, ok := previous[rel]; !force && ok && old.SHA256 == sha && old.Language == c.Language() {
+		goPath := ""
+		if c.ID()=="hc/go" {
+			goPath,err = goImportPath(root,filepath.Dir(path),goModules)
+			if err!=nil{return err}
+		}
+		old,ok:=previous[rel]
+		moduleMatches:=true
+		if c.ID()=="hc/go" {
+			prefix,_,declared:=strings.Cut(old.Module,"#")
+			moduleMatches=(!declared&&goPath=="")||(declared&&prefix==goPath)
+		}
+		if !force && ok && old.SHA256 == sha && old.Language == c.Language() && moduleMatches {
 			result.Skipped++
 			return nil
 		}
@@ -115,6 +129,7 @@ func scanProject(st store.IndexRepository, root string, force bool) (Result, err
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", rel, err)
 		}
+		if goPath!="" { parsed.Module=goPath+"#"+modulePackageName(parsed.Module) }
 		updates = append(updates, store.FileUpdate{
 			Path: rel, SHA256: sha, Language: c.Language(), Parsed: parsed,
 		})
@@ -202,3 +217,32 @@ func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
+
+// goImportPath uses the nearest declared go.mod inside the indexed project.
+// A source tree without go.mod has a local package identity, not an import path.
+func goImportPath(root, dir string, cache map[string]string) (string,error) {
+	if value,ok:=cache[dir];ok{return value,nil}
+	current:=dir
+	for {
+		data,err:=os.ReadFile(filepath.Join(current,"go.mod"))
+		if err==nil {
+			m,err:=modfile.ParseLax(filepath.Join(current,"go.mod"),data,nil)
+			if err!=nil{return "",err}
+			if m.Module==nil||m.Module.Mod.Path==""{return "",fmt.Errorf("go.mod in %s has no module directive",current)}
+			rel,err:=filepath.Rel(current,dir)
+			if err!=nil{return "",err}
+			value:=path.Join(m.Module.Mod.Path,filepath.ToSlash(rel))
+			cache[dir]=value
+			return value,nil
+		}
+		if !os.IsNotExist(err){return "",err}
+		if current==root {break}
+		parent:=filepath.Dir(current)
+		if parent==current {return "",fmt.Errorf("source directory outside project")}
+		current=parent
+	}
+	cache[dir]=""
+	return "",nil
+}
+
+func modulePackageName(module string) string {return path.Base(module)}
